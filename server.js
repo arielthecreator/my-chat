@@ -67,9 +67,9 @@ io.on('connection', (socket) => {
         return;
     }
 
-    // חיבור משתמש - שומר אותו ברשימה לפי ה-socket.id שלו כדי לא לדרוס אחרים עם אותו שם
+    // חיבור משתמש - שומר כל סשן בנפרד לפי socket.id כך שניתן שיהיו כמה משתמשים עם אותו כינוי
     socket.on('join', (data) => {
-        let { nickname, isAdmin } = data;
+        let { nickname, isAdmin, sessionId } = data;
         nickname = nickname ? nickname.trim() : 'אורח';
 
         let grantAdmin = isAdmin || false;
@@ -83,6 +83,7 @@ io.on('connection', (socket) => {
 
         users[socket.id] = {
             id: socket.id,
+            sessionId: sessionId || socket.id,
             nickname: nickname,
             isAdmin: grantAdmin,
             canSendImages: grantAdmin ? true : false,
@@ -140,29 +141,32 @@ io.on('connection', (socket) => {
     });
 
     socket.on('create-private-room', (data) => {
-        const { roomName, targetNickname } = data;
+        const { roomName, targetNickname, targetSocketId } = data;
         const creatorNick = users[socket.id] ? users[socket.id].nickname : 'אורח';
         
         let roomId = 'room_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
         privateRooms[roomId] = {
             name: roomName,
             members: [creatorNick, targetNickname],
+            memberIds: [socket.id, targetSocketId].filter(Boolean),
             admins: [creatorNick],
             settings: { editNameBy: 'all', addMembersBy: 'all' }
         };
         messages[roomId] = [];
 
-        let targetSocketId = null;
-        for (let id in users) {
-            if (users[id].nickname === targetNickname) {
-                targetSocketId = id;
-                break;
+        let resolvedTargetSocketId = targetSocketId;
+        if (!resolvedTargetSocketId) {
+            for (let id in users) {
+                if (users[id].nickname === targetNickname) {
+                    resolvedTargetSocketId = id;
+                    break;
+                }
             }
         }
 
         socket.join(roomId);
-        if (targetSocketId && io.sockets.sockets.get(targetSocketId)) {
-            io.sockets.sockets.get(targetSocketId).join(roomId);
+        if (resolvedTargetSocketId && io.sockets.sockets.get(resolvedTargetSocketId)) {
+            io.sockets.sockets.get(resolvedTargetSocketId).join(roomId);
         }
 
         socket.emit('room-created', roomId);
@@ -424,17 +428,17 @@ io.on('connection', (socket) => {
         const { messageId, emoji } = data;
         const user = users[socket.id];
         if (!user) return;
-        const nickname = user.nickname;
+        const reactionKey = socket.id;
 
         if (messages[currentRoom]) {
             const msg = messages[currentRoom].find(m => m.id === messageId);
             if (msg) {
                 if (!msg.reactions) msg.reactions = {};
                 
-                if (msg.reactions[nickname] === emoji) {
-                    delete msg.reactions[nickname]; 
+                if (msg.reactions[reactionKey] && msg.reactions[reactionKey].emoji === emoji) {
+                    delete msg.reactions[reactionKey]; 
                 } else {
-                    msg.reactions[nickname] = emoji; 
+                    msg.reactions[reactionKey] = { emoji: emoji, nickname: user.nickname }; 
                 }
 
                 io.to(currentRoom).emit('message-reaction-updated', { messageId, reactions: msg.reactions });
