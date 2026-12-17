@@ -853,10 +853,10 @@
             document.getElementById('image-viewer-modal').style.display = 'none';
         }
 
-        function toggleImagePermissionConfirm(targetSocketId, targetNick, currentStatus) {
+        function toggleImagePermissionConfirm(targetId, targetNick, currentStatus) {
             let actionText = currentStatus ? "להסיר" : "לתת";
             if (confirm(`האם אתה בטוח שברצונך ${actionText} הרשאת שליחת תמונות למשתמש "${targetNick}"?`)) {
-                socket.emit('toggle-image-permission', targetSocketId);
+                socket.emit('toggle-image-permission', targetId);
             }
         }
 
@@ -972,17 +972,22 @@
             }
         });
 
-        function createPrivateChatWithUser(targetUser, targetSocketId = null) {
+        function createPrivateChatWithUser(targetUser, targetSocketId = null, targetSessionId = null) {
             let roomName = prompt(`איך תרצה לקרוא לצ'אט האישי עם ${targetUser}?`, `צ'אט עם ${targetUser}`);
             if (!roomName || !roomName.trim()) return;
-            socket.emit('create-private-room', { roomName: roomName.trim(), targetNickname: targetUser, targetSocketId: targetSocketId });
+            socket.emit('create-private-room', {
+                roomName: roomName.trim(),
+                targetNickname: targetUser,
+                targetSocketId: targetSocketId,
+                targetSessionId: targetSessionId
+            });
         }
 
         function openGroupModal() {
             const container = document.getElementById('group-users-checkboxes');
             container.innerHTML = '';
             globalUsers.forEach(u => {
-                if (u.id !== socket.id) {
+                if ((u.sessionId || u.id) !== currentSessionId) {
                     const label = document.createElement('label');
                     label.style.display = 'flex';
                     label.style.alignItems = 'center';
@@ -1274,7 +1279,9 @@
             }
 
             const div = document.createElement('div');
-            let isMyMsg = data.senderSocketId ? (data.senderSocketId === socket.id) : (data.nickname === currentNickname);
+            let isMyMsg = data.senderSessionId
+                ? (data.senderSessionId === currentSessionId)
+                : (data.senderSocketId ? (data.senderSocketId === socket.id) : (data.nickname === currentNickname));
             div.className = `message ${isMyMsg ? 'my-message' : ''}`;
             div.id = data.id;
 
@@ -1410,9 +1417,18 @@
         }
 
         socket.on('update-data', (data) => {
-            // שומרים כל חיבור (socket.id) בנפרד כך שיוכלו להיות שני משתמשים עם אותו כינוי במקביל
-            globalUsers = Array.isArray(data.allUsers) ? data.allUsers : [];
-            const myEntry = globalUsers.find(u => u.id === socket.id);
+            // שומרים כל סשן ייחודי בנפרד: מרענון/התחברות חוזרת של אותו משתמש לא נוצר כפול, ומישהו אחר עם אותו שם מופיע כשורה נפרדת
+            const rawUsers = Array.isArray(data.allUsers) ? data.allUsers : [];
+            const dedupedBySession = new Map();
+            rawUsers.forEach(u => {
+                const key = u.sessionId || u.id;
+                if (!dedupedBySession.has(key)) {
+                    dedupedBySession.set(key, u);
+                }
+            });
+            globalUsers = Array.from(dedupedBySession.values());
+
+            const myEntry = globalUsers.find(u => (u.sessionId || u.id) === currentSessionId || u.id === socket.id);
             if (myEntry) {
                 canSendImages = myEntry.canSendImages;
                 if (canSendImages) {
@@ -1493,7 +1509,8 @@
                 sidebarContent.appendChild(adminHeaderTitle);
 
                 globalUsers.forEach(user => {
-                    if (user.id !== socket.id) {
+                    const userSessId = user.sessionId || user.id;
+                    if (userSessId !== currentSessionId) {
                         const item = document.createElement('div');
                         item.className = 'user-mgmt-item';
                         let statusHtml = user.online ? `<span class="online-status">מחובר</span>` : `<span class="offline-status">נראה: ${formatLastSeen(user.lastSeen)}</span>`;
@@ -1503,9 +1520,9 @@
                         item.innerHTML = `
                             <span style="flex:1;"><strong>${user.nickname}</strong><br>${statusHtml}</span>
                             <div style="display:flex; gap:2px; flex-wrap:wrap; justify-content:flex-end;">
-                                <button style="background:${imgBtnColor};color:white;border:none;padding:3px 5px;border-radius:3px;cursor:pointer;font-size:10px;" onclick="toggleImagePermissionConfirm('${user.id}', '${user.nickname}', ${user.canSendImages})">${imgPermText}</button>
-                                <button style="background:#0084ff;color:white;border:none;padding:3px 5px;border-radius:3px;cursor:pointer;" onclick="createPrivateChatWithUser('${user.nickname}', '${user.id}')">צ'אט</button>
-                                <button style="background:#e53935;color:white;border:none;padding:3px 5px;border-radius:3px;cursor:pointer;" onclick="openBanModal('${user.id}')">חסום</button>
+                                <button style="background:${imgBtnColor};color:white;border:none;padding:3px 5px;border-radius:3px;cursor:pointer;font-size:10px;" onclick="toggleImagePermissionConfirm('${userSessId}', '${user.nickname}', ${user.canSendImages})">${imgPermText}</button>
+                                <button style="background:#0084ff;color:white;border:none;padding:3px 5px;border-radius:3px;cursor:pointer;" onclick="createPrivateChatWithUser('${user.nickname}', '${user.id}', '${userSessId}')">צ'אט</button>
+                                <button style="background:#e53935;color:white;border:none;padding:3px 5px;border-radius:3px;cursor:pointer;" onclick="openBanModal('${userSessId}')">חסום</button>
                             </div>
                         `;
                         sidebarContent.appendChild(item);
@@ -1542,13 +1559,14 @@
                 sidebarContent.appendChild(usersHeaderTitle);
 
                 globalUsers.forEach(user => {
-                    if (user.id !== socket.id) {
+                    const userSessId = user.sessionId || user.id;
+                    if (userSessId !== currentSessionId) {
                         const item = document.createElement('div');
                         item.className = 'user-mgmt-item';
                         let statusHtml = user.online ? `<span class="online-status">מחובר כעת</span>` : `<span class="offline-status">התחבר ב-${formatLastSeen(user.lastSeen)}</span>`;
                         item.innerHTML = `
                             <span style="flex:1;"><strong>${user.nickname}</strong><br>${statusHtml}</span>
-                            <button style="background:#0084ff;color:white;border:none;padding:4px 8px;border-radius:3px;cursor:pointer;font-weight:bold;" onclick="createPrivateChatWithUser('${user.nickname}', '${user.id}')">💬 צ'אט</button>
+                            <button style="background:#0084ff;color:white;border:none;padding:4px 8px;border-radius:3px;cursor:pointer;font-weight:bold;" onclick="createPrivateChatWithUser('${user.nickname}', '${user.id}', '${userSessId}')">💬 צ'אט</button>
                         `;
                         sidebarContent.appendChild(item);
                     }
@@ -1561,7 +1579,7 @@
                 let hasMyRooms = false;
                 for (let rId in globalRooms) {
                     let r = globalRooms[rId];
-                    let isMember = (r.memberIds && r.memberIds.includes(socket.id)) || (r.members && r.members.includes(currentNickname));
+                    let isMember = (r.memberSessionIds && r.memberSessionIds.includes(currentSessionId)) || (r.members && r.members.includes(currentNickname));
                     if (isMember) {
                         hasMyRooms = true;
                         let notifyBadge = unreadRoomsMap[rId] ? `<span class="notification-badge">חדש!</span>` : '';
