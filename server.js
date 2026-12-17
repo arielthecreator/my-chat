@@ -10,7 +10,8 @@ const io = new Server(server, {
 
 app.use(express.static('public'));
 
-let users = {};          
+let users = {}; // מפתח: sessionId (כך שאותו משתמש לא ישוכפל, ומישהו אחר עם אותו שם יישאר נפרד)
+let socketToSession = {}; // מיפוי socket.id -> sessionId
 let messages = {         
     'public': []
 };
@@ -18,17 +19,31 @@ let privateRooms = {};
 let bannedUsers = {};    
 
 const ADMIN_PASSWORD = "2311";
-let currentAdminSocketId = null;
+let currentAdminSessionId = null;
+
+function findSocketIdBySessionId(sessionId) {
+    for (let sId in socketToSession) {
+        if (socketToSession[sId] === sessionId && io.sockets.sockets.get(sId)) {
+            return sId;
+        }
+    }
+    return null;
+}
 
 function updateAllData() {
-    let allUsers = Object.keys(users).map(id => ({
-        id: id,
-        nickname: users[id].nickname,
-        isAdmin: users[id].isAdmin,
-        canSendImages: users[id].canSendImages || false,
-        online: users[id].online,
-        lastSeen: users[id].lastSeen
-    }));
+    let allUsers = Object.keys(users).map(sessId => {
+        const u = users[sessId];
+        const activeSocketId = findSocketIdBySessionId(sessId);
+        return {
+            id: activeSocketId || sessId,
+            sessionId: sessId,
+            nickname: u.nickname,
+            isAdmin: u.isAdmin,
+            canSendImages: u.canSendImages || false,
+            online: u.online,
+            lastSeen: u.lastSeen
+        };
+    });
 
     io.emit('update-data', {
         allUsers: allUsers,
@@ -62,55 +77,73 @@ function checkAllReadStatus(roomId, message) {
 io.on('connection', (socket) => {
     console.log('משתמש התחבר:', socket.id);
 
-    if (bannedUsers[socket.id] && bannedUsers[socket.id] > Date.now()) {
-        socket.emit('banned', 'אתה חסום מהצ\'אט.');
-        return;
-    }
-
-    // חיבור משתמש - שומר כל סשן בנפרד לפי socket.id כך שניתן שיהיו כמה משתמשים עם אותו כינוי
+    // חיבור משתמש - מזהה לפי sessionId ייחודי כדי למנוע שכפול של אותו משתמש ועדיין לאפשר כמה אנשים עם אותו כינוי
     socket.on('join', (data) => {
-        let { nickname, isAdmin, sessionId } = data;
+        let { nickname, isAdmin, sessionId } = data || {};
         nickname = nickname ? nickname.trim() : 'אורח';
+        const sessId = sessionId || ('sess_' + socket.id);
+
+        if (bannedUsers[sessId] && bannedUsers[sessId] > Date.now()) {
+            socket.emit('banned', 'אתה חסום מהצ\'אט.');
+            return;
+        }
+
+        socketToSession[socket.id] = sessId;
 
         let grantAdmin = isAdmin || false;
         if (grantAdmin) {
-            if (currentAdminSocketId && currentAdminSocketId !== socket.id) {
-                grantAdmin = false;
+            if (currentAdminSessionId && currentAdminSessionId !== sessId) {
+                const adminSockId = findSocketIdBySessionId(currentAdminSessionId);
+                if (adminSockId && users[currentAdminSessionId] && users[currentAdminSessionId].online) {
+                    grantAdmin = false;
+                } else {
+                    currentAdminSessionId = sessId;
+                }
             } else {
-                currentAdminSocketId = socket.id;
+                currentAdminSessionId = sessId;
             }
         }
 
-        users[socket.id] = {
+        const existingUser = users[sessId];
+        users[sessId] = {
             id: socket.id,
-            sessionId: sessionId || socket.id,
+            sessionId: sessId,
             nickname: nickname,
-            isAdmin: grantAdmin,
-            canSendImages: grantAdmin ? true : false,
+            isAdmin: existingUser ? (existingUser.isAdmin || grantAdmin) : grantAdmin,
+            canSendImages: existingUser ? (existingUser.canSendImages || (existingUser.isAdmin || grantAdmin)) : (grantAdmin ? true : false),
             online: true,
             lastSeen: 'עכשיו'
         };
 
         socket.join('public');
+        for (let rId in privateRooms) {
+            const room = privateRooms[rId];
+            if ((room.memberSessionIds && room.memberSessionIds.includes(sessId)) || (room.members && room.members.includes(nickname))) {
+                socket.join(rId);
+            }
+        }
+
         socket.emit('load-messages', messages['public'] || []);
         updateAllData();
     });
 
     socket.on('verify-admin', (password) => {
+        const sessId = socketToSession[socket.id];
+        if (!sessId || !users[sessId]) return;
+
         if (password === ADMIN_PASSWORD) {
-            if (currentAdminSocketId && currentAdminSocketId !== socket.id) {
-                if (io.sockets.sockets.get(currentAdminSocketId) && users[currentAdminSocketId] && users[currentAdminSocketId].online) {
+            if (currentAdminSessionId && currentAdminSessionId !== sessId) {
+                const adminSockId = findSocketIdBySessionId(currentAdminSessionId);
+                if (adminSockId && users[currentAdminSessionId] && users[currentAdminSessionId].online) {
                     socket.emit('error-msg', 'כבר קיים מנהל פעיל במערכת!');
                     socket.emit('admin-success', false);
                     return;
                 }
             }
 
-            currentAdminSocketId = socket.id;
-            if (users[socket.id]) {
-                users[socket.id].isAdmin = true;
-                users[socket.id].canSendImages = true;
-            }
+            currentAdminSessionId = sessId;
+            users[sessId].isAdmin = true;
+            users[sessId].canSendImages = true;
             socket.emit('admin-success', true);
             updateAllData();
         } else {
@@ -118,15 +151,17 @@ io.on('connection', (socket) => {
         }
     });
 
-    socket.on('toggle-image-permission', (targetSocketId) => {
-        const user = users[socket.id];
+    socket.on('toggle-image-permission', (targetId) => {
+        const sessId = socketToSession[socket.id];
+        const user = sessId ? users[sessId] : null;
         if (!user || !user.isAdmin) {
             socket.emit('error-msg', 'פעולה מותרת למנהלים בלבד.');
             return;
         }
 
-        if (users[targetSocketId]) {
-            users[targetSocketId].canSendImages = !users[targetSocketId].canSendImages;
+        const targetSessId = users[targetId] ? targetId : socketToSession[targetId];
+        if (targetSessId && users[targetSessId]) {
+            users[targetSessId].canSendImages = !users[targetSessId].canSendImages;
             updateAllData();
         }
     });
@@ -141,30 +176,35 @@ io.on('connection', (socket) => {
     });
 
     socket.on('create-private-room', (data) => {
-        const { roomName, targetNickname, targetSocketId } = data;
-        const creatorNick = users[socket.id] ? users[socket.id].nickname : 'אורח';
-        
-        let roomId = 'room_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
-        privateRooms[roomId] = {
-            name: roomName,
-            members: [creatorNick, targetNickname],
-            memberIds: [socket.id, targetSocketId].filter(Boolean),
-            admins: [creatorNick],
-            settings: { editNameBy: 'all', addMembersBy: 'all' }
-        };
-        messages[roomId] = [];
+        const { roomName, targetNickname, targetSocketId, targetSessionId } = data;
+        const creatorSessId = socketToSession[socket.id];
+        const creatorNick = (creatorSessId && users[creatorSessId]) ? users[creatorSessId].nickname : 'אורח';
 
-        let resolvedTargetSocketId = targetSocketId;
-        if (!resolvedTargetSocketId) {
-            for (let id in users) {
-                if (users[id].nickname === targetNickname) {
-                    resolvedTargetSocketId = id;
+        let resolvedTargetSessId = targetSessionId || (targetSocketId && socketToSession[targetSocketId]) || null;
+        if (!resolvedTargetSessId && targetSocketId && users[targetSocketId]) {
+            resolvedTargetSessId = targetSocketId;
+        }
+        if (!resolvedTargetSessId) {
+            for (let sId in users) {
+                if (users[sId].nickname === targetNickname) {
+                    resolvedTargetSessId = sId;
                     break;
                 }
             }
         }
 
+        let roomId = 'room_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
+        privateRooms[roomId] = {
+            name: roomName,
+            members: [creatorNick, targetNickname],
+            memberSessionIds: [creatorSessId, resolvedTargetSessId].filter(Boolean),
+            admins: [creatorNick],
+            settings: { editNameBy: 'all', addMembersBy: 'all' }
+        };
+        messages[roomId] = [];
+
         socket.join(roomId);
+        const resolvedTargetSocketId = resolvedTargetSessId ? findSocketIdBySessionId(resolvedTargetSessId) : targetSocketId;
         if (resolvedTargetSocketId && io.sockets.sockets.get(resolvedTargetSocketId)) {
             io.sockets.sockets.get(resolvedTargetSocketId).join(roomId);
         }
@@ -175,15 +215,26 @@ io.on('connection', (socket) => {
 
     socket.on('create-group-room', (data) => {
         const { roomName, selectedMembers } = data;
-        const creatorNick = users[socket.id] ? users[socket.id].nickname : 'אורח';
+        const creatorSessId = socketToSession[socket.id];
+        const creatorNick = (creatorSessId && users[creatorSessId]) ? users[creatorSessId].nickname : 'אורח';
         
         let members = [creatorNick, ...selectedMembers];
         members = [...new Set(members)];
+
+        let memberSessionIds = creatorSessId ? [creatorSessId] : [];
+        members.forEach(nick => {
+            for (let sId in users) {
+                if (users[sId].nickname === nick && !memberSessionIds.includes(sId)) {
+                    memberSessionIds.push(sId);
+                }
+            }
+        });
 
         let roomId = 'group_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
         privateRooms[roomId] = {
             name: roomName,
             members: members,
+            memberSessionIds: memberSessionIds,
             admins: [creatorNick],
             settings: {
                 editNameBy: 'all',
@@ -193,12 +244,11 @@ io.on('connection', (socket) => {
         messages[roomId] = [];
 
         socket.join(roomId);
-        members.forEach(nick => {
-            for (let id in users) {
-                if (users[id].nickname === nick) {
-                    let s = io.sockets.sockets.get(id);
-                    if (s) s.join(roomId);
-                }
+        memberSessionIds.forEach(sId => {
+            const targetSockId = findSocketIdBySessionId(sId);
+            if (targetSockId) {
+                let s = io.sockets.sockets.get(targetSockId);
+                if (s) s.join(roomId);
             }
         });
 
@@ -208,7 +258,8 @@ io.on('connection', (socket) => {
 
     socket.on('update-group-settings', (data) => {
         const { roomId, newName, settings } = data;
-        const user = users[socket.id];
+        const sessId = socketToSession[socket.id];
+        const user = sessId ? users[sessId] : null;
         if (!user || !privateRooms[roomId]) return;
 
         let room = privateRooms[roomId];
@@ -238,7 +289,8 @@ io.on('connection', (socket) => {
 
     socket.on('add-members-to-group', (data) => {
         const { roomId, newMembers } = data;
-        const user = users[socket.id];
+        const sessId = socketToSession[socket.id];
+        const user = sessId ? users[sessId] : null;
         if (!user || !privateRooms[roomId]) return;
 
         let room = privateRooms[roomId];
@@ -250,12 +302,18 @@ io.on('connection', (socket) => {
             return;
         }
 
+        if (!room.memberSessionIds) room.memberSessionIds = [];
+
         newMembers.forEach(nick => {
             if (!room.members.includes(nick)) {
                 room.members.push(nick);
-                for (let id in users) {
-                    if (users[id].nickname === nick) {
-                        let s = io.sockets.sockets.get(id);
+            }
+            for (let sId in users) {
+                if (users[sId].nickname === nick) {
+                    if (!room.memberSessionIds.includes(sId)) room.memberSessionIds.push(sId);
+                    const targetSockId = findSocketIdBySessionId(sId);
+                    if (targetSockId) {
+                        let s = io.sockets.sockets.get(targetSockId);
                         if (s) s.join(roomId);
                     }
                 }
@@ -268,7 +326,8 @@ io.on('connection', (socket) => {
 
     socket.on('manage-group-member', (data) => {
         const { roomId, targetNickname, action } = data;
-        const user = users[socket.id];
+        const sessId = socketToSession[socket.id];
+        const user = sessId ? users[sessId] : null;
         if (!user || !privateRooms[roomId]) return;
 
         let room = privateRooms[roomId];
@@ -283,10 +342,16 @@ io.on('connection', (socket) => {
         if (action === 'remove') {
             room.members = room.members.filter(m => m !== targetNickname);
             room.admins = room.admins.filter(a => a !== targetNickname);
-            for (let id in users) {
-                if (users[id].nickname === targetNickname) {
-                    let s = io.sockets.sockets.get(id);
-                    if (s) s.leave(roomId);
+            for (let sId in users) {
+                if (users[sId].nickname === targetNickname) {
+                    if (room.memberSessionIds) {
+                        room.memberSessionIds = room.memberSessionIds.filter(id => id !== sId);
+                    }
+                    const targetSockId = findSocketIdBySessionId(sId);
+                    if (targetSockId) {
+                        let s = io.sockets.sockets.get(targetSockId);
+                        if (s) s.leave(roomId);
+                    }
                 }
             }
         } else if (action === 'promote') {
@@ -306,7 +371,8 @@ io.on('connection', (socket) => {
     });
 
     socket.on('leave-group', (roomId) => {
-        const user = users[socket.id];
+        const sessId = socketToSession[socket.id];
+        const user = sessId ? users[sessId] : null;
         if (!user || !privateRooms[roomId]) return;
 
         let room = privateRooms[roomId];
@@ -319,6 +385,9 @@ io.on('connection', (socket) => {
 
         room.members = room.members.filter(m => m !== user.nickname);
         room.admins = room.admins.filter(a => a !== user.nickname);
+        if (room.memberSessionIds) {
+            room.memberSessionIds = room.memberSessionIds.filter(id => id !== sessId);
+        }
         socket.leave(roomId);
 
         updateAllData();
@@ -332,7 +401,8 @@ io.on('connection', (socket) => {
             if (r !== socket.id) { currentRoom = r; break; }
         }
 
-        const user = users[socket.id];
+        const sessId = socketToSession[socket.id];
+        const user = sessId ? users[sessId] : null;
         const nickname = user ? user.nickname : data.nickname;
 
         if (data.type === 'image') {
@@ -345,6 +415,7 @@ io.on('connection', (socket) => {
         const newMessage = {
             id: 'msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
             senderSocketId: socket.id,
+            senderSessionId: sessId || null,
             nickname: nickname,
             text: data.text || '',
             mediaData: data.mediaData || null,
@@ -398,7 +469,8 @@ io.on('connection', (socket) => {
         for (let r of socket.rooms) {
             if (r !== socket.id) { currentRoom = r; break; }
         }
-        const user = users[socket.id];
+        const sessId = socketToSession[socket.id];
+        const user = sessId ? users[sessId] : null;
         if (user) {
             socket.to(currentRoom).emit('user-typing', {
                 nickname: user.nickname,
@@ -426,9 +498,10 @@ io.on('connection', (socket) => {
         }
         
         const { messageId, emoji } = data;
-        const user = users[socket.id];
+        const sessId = socketToSession[socket.id];
+        const user = sessId ? users[sessId] : null;
         if (!user) return;
-        const reactionKey = socket.id;
+        const reactionKey = sessId || socket.id;
 
         if (messages[currentRoom]) {
             const msg = messages[currentRoom].find(m => m.id === messageId);
@@ -447,7 +520,8 @@ io.on('connection', (socket) => {
     });
 
     socket.on('clear-current-chat', (roomId) => {
-        if (users[socket.id] && users[socket.id].isAdmin) {
+        const sessId = socketToSession[socket.id];
+        if (sessId && users[sessId] && users[sessId].isAdmin) {
             messages[roomId] = [];
             io.to(roomId).emit('load-messages', []);
         }
@@ -461,27 +535,36 @@ io.on('connection', (socket) => {
     });
 
     socket.on('ban-user', (data) => {
-        if (users[socket.id] && users[socket.id].isAdmin) {
+        const sessId = socketToSession[socket.id];
+        if (sessId && users[sessId] && users[sessId].isAdmin) {
             const { targetId, durationMs } = data;
-            bannedUsers[targetId] = Date.now() + durationMs;
-            if (io.sockets.sockets.get(targetId)) {
-                io.sockets.sockets.get(targetId).emit('banned', 'הושתה עליך חסימה.');
-                io.sockets.sockets.get(targetId).disconnect();
+            const targetSessId = users[targetId] ? targetId : (socketToSession[targetId] || targetId);
+            bannedUsers[targetSessId] = Date.now() + durationMs;
+
+            const targetSockId = findSocketIdBySessionId(targetSessId) || targetId;
+            if (io.sockets.sockets.get(targetSockId)) {
+                io.sockets.sockets.get(targetSockId).emit('banned', 'הושתה עליך חסימה.');
+                io.sockets.sockets.get(targetSockId).disconnect();
             }
-            delete users[targetId];
+            delete users[targetSessId];
             updateAllData();
         }
     });
 
     socket.on('disconnect', () => {
         console.log('משתמש התנתק:', socket.id);
-        if (currentAdminSocketId === socket.id) {
-            currentAdminSocketId = null;
-        }
-        // מעדכנים סטטוס ללא מחיקה מהרשימה כדי שכולם יישארו גלויים ברשימת המשתמשים
-        if (users[socket.id]) {
-            users[socket.id].online = false;
-            users[socket.id].lastSeen = Date.now();
+        const sessId = socketToSession[socket.id];
+        delete socketToSession[socket.id];
+
+        if (sessId && users[sessId]) {
+            const stillHasActiveSocket = Boolean(findSocketIdBySessionId(sessId));
+            if (!stillHasActiveSocket) {
+                if (currentAdminSessionId === sessId) {
+                    currentAdminSessionId = null;
+                }
+                users[sessId].online = false;
+                users[sessId].lastSeen = Date.now();
+            }
         }
         updateAllData();
     });
