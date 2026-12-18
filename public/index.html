@@ -710,13 +710,23 @@
         const imageUploadBtn = document.getElementById('image-upload-btn');
         const recordingBar = document.getElementById('recording-bar');
 
+        function getOrCreateSessionId() {
+            let deviceId = localStorage.getItem('chat_device_id');
+            if (!deviceId) {
+                deviceId = 'dev_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8);
+                localStorage.setItem('chat_device_id', deviceId);
+            }
+            let tabId = sessionStorage.getItem('chat_tab_id');
+            if (!tabId) {
+                tabId = 'tab_' + Math.random().toString(36).substring(2, 8);
+                sessionStorage.setItem('chat_tab_id', tabId);
+            }
+            return `${deviceId}_${tabId}`;
+        }
+
         let currentNickname = localStorage.getItem('chat_nickname') || '';
         let isUserAdmin = localStorage.getItem('chat_is_admin') === 'true';
-        let currentSessionId = sessionStorage.getItem('chat_session_id');
-        if (!currentSessionId) {
-            currentSessionId = 'sess_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8);
-            sessionStorage.setItem('chat_session_id', currentSessionId);
-        }
+        let currentSessionId = getOrCreateSessionId();
         let canSendImages = false;
         let currentRoomId = 'public';
         let globalUsers = [];
@@ -746,6 +756,7 @@
             if (!nick) { alert('אנא הכנס כינוי תקין'); return; }
             currentNickname = nick;
             localStorage.setItem('chat_nickname', currentNickname);
+            currentSessionId = getOrCreateSessionId();
             
             loginScreen.style.display = 'none';
             chatScreen.style.display = 'flex';
@@ -987,14 +998,15 @@
             const container = document.getElementById('group-users-checkboxes');
             container.innerHTML = '';
             globalUsers.forEach(u => {
-                if ((u.sessionId || u.id) !== currentSessionId) {
+                const uSessId = u.sessionId || u.id;
+                if (uSessId !== currentSessionId) {
                     const label = document.createElement('label');
                     label.style.display = 'flex';
                     label.style.alignItems = 'center';
                     label.style.gap = '6px';
                     label.style.fontSize = '13px';
                     label.style.cursor = 'pointer';
-                    label.innerHTML = `<input type="checkbox" value="${u.nickname}" class="group-user-chk"> ${u.nickname}`;
+                    label.innerHTML = `<input type="checkbox" value="${u.nickname}" data-session-id="${uSessId}" class="group-user-chk"> ${u.nickname}`;
                     container.appendChild(label);
                 }
             });
@@ -1011,14 +1023,22 @@
             
             const checkboxes = document.querySelectorAll('.group-user-chk:checked');
             let selectedMembers = [];
-            checkboxes.forEach(chk => selectedMembers.push(chk.value));
+            let selectedSessionIds = [];
+            checkboxes.forEach(chk => {
+                selectedMembers.push(chk.value);
+                if (chk.dataset.sessionId) selectedSessionIds.push(chk.dataset.sessionId);
+            });
 
             if (selectedMembers.length === 0) {
                 alert('אנא בחר לפחות משתמש אחד לקבוצה');
                 return;
             }
 
-            socket.emit('create-group-room', { roomName: groupName, selectedMembers: selectedMembers });
+            socket.emit('create-group-room', {
+                roomName: groupName,
+                selectedMembers: selectedMembers,
+                selectedSessionIds: selectedSessionIds
+            });
             closeGroupModal();
             document.getElementById('group-name-input').value = '';
         }
@@ -1124,14 +1144,16 @@
             container.innerHTML = '';
 
             globalUsers.forEach(u => {
-                if (!room.members.includes(u.nickname)) {
+                const uSessId = u.sessionId || u.id;
+                const alreadyInRoom = (room.memberSessionIds && room.memberSessionIds.includes(uSessId)) || (room.members && room.members.includes(u.nickname));
+                if (!alreadyInRoom) {
                     const label = document.createElement('label');
                     label.style.display = 'flex';
                     label.style.alignItems = 'center';
                     label.style.gap = '6px';
                     label.style.fontSize = '13px';
                     label.style.cursor = 'pointer';
-                    label.innerHTML = `<input type="checkbox" value="${u.nickname}" class="add-user-chk"> ${u.nickname}`;
+                    label.innerHTML = `<input type="checkbox" value="${u.nickname}" data-session-id="${uSessId}" class="add-user-chk"> ${u.nickname}`;
                     container.appendChild(label);
                 }
             });
@@ -1145,10 +1167,18 @@
         function confirmAddMembers() {
             const checkboxes = document.querySelectorAll('.add-user-chk:checked');
             let newMembers = [];
-            checkboxes.forEach(chk => newMembers.push(chk.value));
+            let newSessionIds = [];
+            checkboxes.forEach(chk => {
+                newMembers.push(chk.value);
+                if (chk.dataset.sessionId) newSessionIds.push(chk.dataset.sessionId);
+            });
             if (newMembers.length === 0) return;
 
-            socket.emit('add-members-to-group', { roomId: currentRoomId, newMembers: newMembers });
+            socket.emit('add-members-to-group', {
+                roomId: currentRoomId,
+                newMembers: newMembers,
+                newSessionIds: newSessionIds
+            });
             closeAddMembersModal();
         }
 
@@ -1640,7 +1670,8 @@
 
         function leaveChat() {
             if (confirm('לעזוב את הקבוצה?')) {
-                localStorage.clear();
+                localStorage.removeItem('chat_nickname');
+                localStorage.removeItem('chat_is_admin');
                 sessionStorage.clear();
                 window.location.reload();
             }
