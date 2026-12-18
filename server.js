@@ -10,7 +10,7 @@ const io = new Server(server, {
 
 app.use(express.static('public'));
 
-let users = {}; // מפתח: sessionId (כך שאותו משתמש לא ישוכפל, ומישהו אחר עם אותו שם יישאר נפרד)
+let users = {}; // מפתח: sessionId (מזהה סשן ייחודי לכל חיבור/טאב)
 let socketToSession = {}; // מיפוי socket.id -> sessionId
 let messages = {         
     'public': []
@@ -118,7 +118,7 @@ io.on('connection', (socket) => {
         socket.join('public');
         for (let rId in privateRooms) {
             const room = privateRooms[rId];
-            if ((room.memberSessionIds && room.memberSessionIds.includes(sessId)) || (room.members && room.members.includes(nickname))) {
+            if (room.memberSessionIds && room.memberSessionIds.includes(sessId)) {
                 socket.join(rId);
             }
         }
@@ -214,21 +214,29 @@ io.on('connection', (socket) => {
     });
 
     socket.on('create-group-room', (data) => {
-        const { roomName, selectedMembers } = data;
+        const { roomName, selectedMembers, selectedSessionIds } = data;
         const creatorSessId = socketToSession[socket.id];
         const creatorNick = (creatorSessId && users[creatorSessId]) ? users[creatorSessId].nickname : 'אורח';
         
-        let members = [creatorNick, ...selectedMembers];
+        let members = [creatorNick, ...(selectedMembers || [])];
         members = [...new Set(members)];
 
         let memberSessionIds = creatorSessId ? [creatorSessId] : [];
-        members.forEach(nick => {
-            for (let sId in users) {
-                if (users[sId].nickname === nick && !memberSessionIds.includes(sId)) {
+        if (Array.isArray(selectedSessionIds) && selectedSessionIds.length > 0) {
+            selectedSessionIds.forEach(sId => {
+                if (users[sId] && !memberSessionIds.includes(sId)) {
                     memberSessionIds.push(sId);
                 }
-            }
-        });
+            });
+        } else {
+            members.forEach(nick => {
+                for (let sId in users) {
+                    if (users[sId].nickname === nick && !memberSessionIds.includes(sId)) {
+                        memberSessionIds.push(sId);
+                    }
+                }
+            });
+        }
 
         let roomId = 'group_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
         privateRooms[roomId] = {
@@ -288,7 +296,7 @@ io.on('connection', (socket) => {
     });
 
     socket.on('add-members-to-group', (data) => {
-        const { roomId, newMembers } = data;
+        const { roomId, newMembers, newSessionIds } = data;
         const sessId = socketToSession[socket.id];
         const user = sessId ? users[sessId] : null;
         if (!user || !privateRooms[roomId]) return;
@@ -304,21 +312,39 @@ io.on('connection', (socket) => {
 
         if (!room.memberSessionIds) room.memberSessionIds = [];
 
-        newMembers.forEach(nick => {
-            if (!room.members.includes(nick)) {
-                room.members.push(nick);
-            }
-            for (let sId in users) {
-                if (users[sId].nickname === nick) {
-                    if (!room.memberSessionIds.includes(sId)) room.memberSessionIds.push(sId);
+        if (Array.isArray(newSessionIds) && newSessionIds.length > 0) {
+            newSessionIds.forEach(sId => {
+                if (users[sId]) {
+                    if (!room.members.includes(users[sId].nickname)) {
+                        room.members.push(users[sId].nickname);
+                    }
+                    if (!room.memberSessionIds.includes(sId)) {
+                        room.memberSessionIds.push(sId);
+                    }
                     const targetSockId = findSocketIdBySessionId(sId);
                     if (targetSockId) {
                         let s = io.sockets.sockets.get(targetSockId);
                         if (s) s.join(roomId);
                     }
                 }
-            }
-        });
+            });
+        } else {
+            newMembers.forEach(nick => {
+                if (!room.members.includes(nick)) {
+                    room.members.push(nick);
+                }
+                for (let sId in users) {
+                    if (users[sId].nickname === nick) {
+                        if (!room.memberSessionIds.includes(sId)) room.memberSessionIds.push(sId);
+                        const targetSockId = findSocketIdBySessionId(sId);
+                        if (targetSockId) {
+                            let s = io.sockets.sockets.get(targetSockId);
+                            if (s) s.join(roomId);
+                        }
+                    }
+                }
+            });
+        }
 
         updateAllData();
         io.to(roomId).emit('room-settings-updated', room);
