@@ -10,7 +10,7 @@ const io = new Server(server, {
 
 app.use(express.static('public'));
 
-let users = {}; // מפתח: sessionId (מזהה סשן ייחודי לכל חיבור/טאב)
+let users = {}; // מפתח: sessionId (מזהה מכשיר/סשן ייחודי)
 let socketToSession = {}; // מיפוי socket.id -> sessionId
 let messages = {         
     'public': []
@@ -77,7 +77,7 @@ function checkAllReadStatus(roomId, message) {
 io.on('connection', (socket) => {
     console.log('משתמש התחבר:', socket.id);
 
-    // חיבור משתמש - מזהה לפי sessionId ייחודי כדי למנוע שכפול של אותו משתמש ועדיין לאפשר כמה אנשים עם אותו כינוי
+    // חיבור משתמש - מזהה לפי sessionId ייחודי למכשיר כדי למנוע שכפול בכרטיסייה חדשה
     socket.on('join', (data) => {
         let { nickname, isAdmin, sessionId } = data || {};
         nickname = nickname ? nickname.trim() : 'אורח';
