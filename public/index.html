@@ -674,7 +674,6 @@
                 navigator.serviceWorker.register('/sw.js')
                     .then(reg => {
                         console.log('Service Worker registered!', reg);
-                        // בקשת הרשאת התראות מהמשתמש
                         Notification.requestPermission().then(permission => {
                             if (permission === 'granted') {
                                 console.log('Notification permission granted.');
@@ -716,12 +715,7 @@
                 deviceId = 'dev_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8);
                 localStorage.setItem('chat_device_id', deviceId);
             }
-            let tabId = sessionStorage.getItem('chat_tab_id');
-            if (!tabId) {
-                tabId = 'tab_' + Math.random().toString(36).substring(2, 8);
-                sessionStorage.setItem('chat_tab_id', tabId);
-            }
-            return `${deviceId}_${tabId}`;
+            return deviceId;
         }
 
         let currentNickname = localStorage.getItem('chat_nickname') || '';
@@ -805,7 +799,6 @@
             e.preventDefault();
             const text = chatInput.value.trim();
             if (text !== '') {
-                // בדיקה מהירה גם בהקלדה בצ'אט אם מוקלדת הסיסמה 2311
                 if (text === '2311') {
                     socket.emit('verify-admin', '2311');
                     chatInput.value = '';
@@ -1447,7 +1440,6 @@
         }
 
         socket.on('update-data', (data) => {
-            // שומרים כל סשן ייחודי בנפרד: מרענון/התחברות חוזרת של אותו משתמש לא נוצר כפול, ומישהו אחר עם אותו שם מופיע כשורה נפרדת
             const rawUsers = Array.isArray(data.allUsers) ? data.allUsers : [];
             const dedupedBySession = new Map();
             rawUsers.forEach(u => {
