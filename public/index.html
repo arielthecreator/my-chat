@@ -75,6 +75,12 @@
             justify-content: space-between;
             align-items: center;
             flex-shrink: 0;
+            gap: 6px;
+        }
+        .header-left {
+            display: flex;
+            align-items: center;
+            gap: 6px;
         }
         .menu-btn-wrapper {
             position: relative;
@@ -98,6 +104,16 @@
             border-radius: 50%;
             font-weight: bold;
             display: none;
+        }
+        .report-top-btn {
+            background: rgba(255, 255, 255, 0.18);
+            color: white;
+            border: 1px solid rgba(255, 255, 255, 0.45);
+            border-radius: 5px;
+            padding: 4px 8px;
+            font-size: 12px;
+            cursor: pointer;
+            font-weight: bold;
         }
         #chat-title {
             margin: 0;
@@ -357,8 +373,8 @@
             position: absolute;
             top: 0;
             right: -100%;
-            width: 85%;
-            max-width: 320px;
+            width: 88%;
+            max-width: 340px;
             height: 100%;
             background: white;
             box-shadow: -2px 0 5px rgba(0,0,0,0.2);
@@ -399,7 +415,7 @@
             width: 100%;
             flex-shrink: 0;
         }
-        .user-mgmt-item, .room-item {
+        .user-mgmt-item, .room-item, .report-item {
             display: flex;
             justify-content: space-between;
             align-items: center;
@@ -457,7 +473,7 @@
         }
         .emoji-picker-row span { cursor: pointer; font-size: 16px; }
         
-        #ban-modal, #group-modal, #group-info-modal, #add-members-modal {
+        #ban-modal, #group-modal, #group-info-modal, #add-members-modal, #report-modal, #image-source-modal {
             display: none;
             position: fixed;
             top: 0; left: 0; width: 100%; height: 100%;
@@ -471,11 +487,11 @@
             padding: 20px;
             border-radius: 8px;
             width: 90%;
-            max-width: 340px;
+            max-width: 360px;
             display: flex;
             flex-direction: column;
             gap: 10px;
-            max-height: 80vh;
+            max-height: 82vh;
             overflow-y: auto;
             box-sizing: border-box;
         }
@@ -530,9 +546,12 @@
 
         <div id="chat-screen">
             <header>
-                <div class="menu-btn-wrapper">
-                    <button class="menu-btn" id="menu-toggle">☰</button>
-                    <span id="menu-global-badge">0</span>
+                <div class="header-left">
+                    <div class="menu-btn-wrapper">
+                        <button class="menu-btn" id="menu-toggle">☰</button>
+                        <span id="menu-global-badge">0</span>
+                    </div>
+                    <button class="report-top-btn" onclick="openReportModal()">🚨 דווח</button>
                 </div>
                 <h3 id="chat-title" onclick="openGroupInfoModal()">צ'אט קבוצתי</h3>
                 <div style="display:flex; align-items:center; gap:5px;">
@@ -596,7 +615,7 @@
     </div>
 
     <!-- מודל בחירת מקור תמונה -->
-    <div id="image-source-modal" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.5); z-index:1000; justify-content:center; align-items:center;">
+    <div id="image-source-modal">
         <div class="modal-content" style="text-align:center;">
             <h4 style="margin:0 0 10px 0;">בחר מקור תמונה</h4>
             <button onclick="document.getElementById('camera-file-input').click(); closeImageSourceModal();" style="background:#0084ff; color:white; border:none; padding:10px; border-radius:5px; cursor:pointer; font-size:14px; margin-bottom:6px; width:100%;">📸 צלם תמונה חיה</button>
@@ -605,17 +624,40 @@
         </div>
     </div>
 
-    <!-- מודל חסימה -->
+    <!-- מודל דיווח -->
+    <div id="report-modal">
+        <div class="modal-content">
+            <h4 style="margin:0;">🚨 דיווח למנהל</h4>
+            <select id="report-target-select" style="padding:8px;border:1px solid #ddd;border-radius:4px;"></select>
+            <textarea id="report-reason-input" rows="3" placeholder="תאר בקצרה את הסיבה לדיווח..." style="padding:8px;border:1px solid #ddd;border-radius:4px;resize:none;"></textarea>
+            <div style="display:flex;justify-content:flex-end;gap:8px;">
+                <button onclick="closeReportModal()" style="background:#ccc;border:none;padding:6px 12px;border-radius:4px;cursor:pointer;">ביטול</button>
+                <button onclick="submitReport()" style="background:#e53935;color:white;border:none;padding:6px 12px;border-radius:4px;cursor:pointer;font-weight:bold;">שלח דיווח</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- מודל חסימה זמנית -->
     <div id="ban-modal">
         <div class="modal-content">
-            <h4 style="margin:0 0 10px 0;">בחר משך חסימה</h4>
-            <select id="ban-duration-select">
-                <option value="1h">שעה אחת</option>
-                <option value="24h">יום אחד</option>
+            <h4 style="margin:0 0 6px 0;">⏳ חסימה זמנית (משתמש + כינוי)</h4>
+            <div id="ban-target-label" style="font-size:12px;color:#444;"></div>
+            <select id="ban-duration-select" onchange="toggleCustomBanInputs()" style="padding:8px;border:1px solid #ddd;border-radius:4px;">
+                <option value="3600000">שעה אחת</option>
+                <option value="7200000">שעתיים</option>
+                <option value="86400000">יום אחד (24 שעות)</option>
+                <option value="custom">התאמה אישית</option>
             </select>
+            <div id="custom-ban-wrap" style="display:none;gap:6px;align-items:center;">
+                <input type="number" id="custom-ban-value" min="1" value="30" style="width:90px;padding:6px;border:1px solid #ddd;border-radius:4px;">
+                <select id="custom-ban-unit" style="flex:1;padding:6px;border:1px solid #ddd;border-radius:4px;">
+                    <option value="60000">דקות</option>
+                    <option value="3600000">שעות</option>
+                </select>
+            </div>
             <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:10px;">
                 <button onclick="closeBanModal()" style="background:#ccc; border:none; padding:6px 12px; border-radius:4px; cursor:pointer;">ביטול</button>
-                <button onclick="confirmBanUser()" style="background:#e53935; color:white; border:none; padding:6px 12px; border-radius:4px; cursor:pointer;">חסום</button>
+                <button onclick="confirmBanUser()" style="background:#e53935; color:white; border:none; padding:6px 12px; border-radius:4px; cursor:pointer; font-weight:bold;">חסום</button>
             </div>
         </div>
     </div>
@@ -709,29 +751,32 @@
         const imageUploadBtn = document.getElementById('image-upload-btn');
         const recordingBar = document.getElementById('recording-bar');
 
+        // מזהה סשן ייחודי לכרטיסייה כדי לאפשר שני "דוד" בלי פריצה בין חשבונות
         function getOrCreateSessionId() {
-            let deviceId = localStorage.getItem('chat_device_id');
-            if (!deviceId) {
-                deviceId = 'dev_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8);
-                localStorage.setItem('chat_device_id', deviceId);
+            let tabId = sessionStorage.getItem('chat_tab_session_id');
+            if (!tabId) {
+                tabId = 'tab_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8);
+                sessionStorage.setItem('chat_tab_session_id', tabId);
             }
-            return deviceId;
+            return tabId;
         }
 
-        let currentNickname = localStorage.getItem('chat_nickname') || '';
-        let isUserAdmin = localStorage.getItem('chat_is_admin') === 'true';
+        let currentNickname = sessionStorage.getItem('chat_nickname') || '';
+        let isUserAdmin = false;
         let currentSessionId = getOrCreateSessionId();
         let canSendImages = false;
         let currentRoomId = 'public';
         let globalUsers = [];
         let globalRooms = {};
+        let adminReports = [];
+        let activeBannedNicknames = [];
         let activeMessagesData = [];
         let unreadScrolledCount = 0;
         let isUserScrolledUp = false;
         let currentReplyingTo = null;
         let unreadRoomsMap = {};
+        let pendingBanTarget = null;
 
-        // משתנים להקלטת קול
         let mediaRecorder;
         let audioChunks = [];
         let recordedAudioBlob = null;
@@ -742,30 +787,30 @@
             loginScreen.style.display = 'none';
             chatScreen.style.display = 'flex';
             userDisplay.innerText = currentNickname;
-            socket.emit('join', { nickname: currentNickname, isAdmin: isUserAdmin, sessionId: currentSessionId });
+            socket.emit('join', { nickname: currentNickname, sessionId: currentSessionId });
         }
 
         loginBtn.addEventListener('click', () => {
             const nick = nicknameInput.value.trim();
             if (!nick) { alert('אנא הכנס כינוי תקין'); return; }
             currentNickname = nick;
-            localStorage.setItem('chat_nickname', currentNickname);
+            sessionStorage.setItem('chat_nickname', currentNickname);
             currentSessionId = getOrCreateSessionId();
             
             loginScreen.style.display = 'none';
             chatScreen.style.display = 'flex';
             userDisplay.innerText = currentNickname;
 
-            socket.emit('join', { nickname: currentNickname, isAdmin: isUserAdmin, sessionId: currentSessionId });
+            socket.emit('join', { nickname: currentNickname, sessionId: currentSessionId });
         });
 
         function editNickname() {
             let newNick = prompt('הכנס כינוי חדש:', currentNickname);
             if (newNick && newNick.trim() !== '') {
                 currentNickname = newNick.trim();
-                localStorage.setItem('chat_nickname', currentNickname);
+                sessionStorage.setItem('chat_nickname', currentNickname);
                 userDisplay.innerText = currentNickname;
-                socket.emit('join', { nickname: currentNickname, isAdmin: isUserAdmin, sessionId: currentSessionId });
+                socket.emit('join', { nickname: currentNickname, sessionId: currentSessionId });
                 alert('הכינוי עודכן בהצלחה!');
             }
         }
@@ -793,6 +838,10 @@
             socket.emit('typing', true);
             clearTimeout(typingTimeout);
             typingTimeout = setTimeout(() => { socket.emit('typing', false); }, 1000);
+        });
+
+        socket.on('user-typing', ({ nickname, isTyping }) => {
+            typingIndicator.innerText = isTyping ? `${nickname} מקליד...` : '';
         });
 
         chatForm.addEventListener('submit', (e) => {
@@ -871,10 +920,7 @@
                 mediaRecorder = new MediaRecorder(stream);
                 audioChunks = [];
 
-                mediaRecorder.ondataavailable = event => {
-                    audioChunks.push(event.data);
-                };
-
+                mediaRecorder.ondataavailable = event => { audioChunks.push(event.data); };
                 mediaRecorder.onstop = () => {
                     recordedAudioBlob = new Blob(audioChunks, { type: 'audio/webm' });
                     const audioUrl = URL.createObjectURL(recordedAudioBlob);
@@ -905,7 +951,6 @@
                     let secs = (recordingSeconds % 60).toString().padStart(2, '0');
                     document.getElementById('recording-timer').innerText = `${mins}:${secs}`;
                 }, 1000);
-
             } catch (err) {
                 alert('אין גישה למיקרופון או שהמכשיר אינו תומך בהקלטה.');
             }
@@ -913,16 +958,12 @@
 
         function stopAudioRecordingToPreview() {
             clearInterval(recordingTimerInterval);
-            if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-                mediaRecorder.stop();
-            }
+            if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop();
         }
 
         function cancelActiveRecording() {
             clearInterval(recordingTimerInterval);
-            if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-                mediaRecorder.stop();
-            }
+            if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop();
             recordedAudioBlob = null;
             recordingBar.style.display = 'none';
             chatForm.style.display = 'flex';
@@ -948,7 +989,6 @@
         menuToggle.addEventListener('click', () => sidebar.classList.toggle('open'));
         closeSidebar.addEventListener('click', () => sidebar.classList.remove('open'));
 
-        // --- לחיצה על הכותרת לבקשת סיסמת מנהל 2311 ---
         let lastClickTime = 0;
         chatTitle.addEventListener('click', () => {
             if (currentRoomId === 'public') {
@@ -964,18 +1004,64 @@
             }
         });
 
+        socket.on('session-confirmed', (info) => {
+            currentSessionId = info.sessionId;
+            isUserAdmin = Boolean(info.isAdmin);
+        });
+
         socket.on('admin-success', (success) => {
             if (success) {
                 isUserAdmin = true;
                 canSendImages = true;
-                localStorage.setItem('chat_is_admin', 'true');
                 alert('התחברת בהצלחה כמנהל!');
-                socket.emit('join', { nickname: currentNickname, isAdmin: true, sessionId: currentSessionId });
+                updateSidebarUI();
             } else {
                 alert('סיסמה שגויה!');
             }
         });
 
+        // --- דיווחים ---
+        function openReportModal() {
+            const select = document.getElementById('report-target-select');
+            select.innerHTML = '';
+            globalUsers.forEach(u => {
+                const uSessId = u.sessionId || u.id;
+                if (uSessId !== currentSessionId) {
+                    const opt = document.createElement('option');
+                    opt.value = uSessId;
+                    opt.dataset.nickname = u.nickname;
+                    opt.textContent = `${u.nickname} ${u.online ? '(מחובר)' : '(לא מחובר)'}`;
+                    select.appendChild(opt);
+                }
+            });
+            if (!select.options.length) {
+                alert('אין משתמשים אחרים לדיווח כרגע.');
+                return;
+            }
+            document.getElementById('report-reason-input').value = '';
+            document.getElementById('report-modal').style.display = 'flex';
+        }
+        function closeReportModal() { document.getElementById('report-modal').style.display = 'none'; }
+        function submitReport() {
+            const select = document.getElementById('report-target-select');
+            const opt = select.options[select.selectedIndex];
+            const reason = document.getElementById('report-reason-input').value.trim();
+            if (!reason) { alert('נא לכתוב סיבה לדיווח.'); return; }
+            socket.emit('submit-report', {
+                targetSessionId: select.value,
+                targetNickname: opt ? opt.dataset.nickname : '',
+                reason
+            });
+            closeReportModal();
+        }
+        socket.on('report-submitted', (msg) => alert(msg));
+        socket.on('reports-update', (list) => {
+            adminReports = Array.isArray(list) ? list : [];
+            if (isUserAdmin) updateSidebarUI();
+        });
+        function dismissReport(reportId) { socket.emit('dismiss-report', reportId); }
+
+        // --- חדרים וקבוצות ---
         function createPrivateChatWithUser(targetUser, targetSocketId = null, targetSessionId = null) {
             let roomName = prompt(`איך תרצה לקרוא לצ'אט האישי עם ${targetUser}?`, `צ'אט עם ${targetUser}`);
             if (!roomName || !roomName.trim()) return;
@@ -1005,33 +1091,18 @@
             });
             document.getElementById('group-modal').style.display = 'flex';
         }
-
-        function closeGroupModal() {
-            document.getElementById('group-modal').style.display = 'none';
-        }
-
+        function closeGroupModal() { document.getElementById('group-modal').style.display = 'none'; }
         function confirmCreateGroup() {
             const groupName = document.getElementById('group-name-input').value.trim();
             if (!groupName) { alert('אנא הכנס שם קבוצה'); return; }
-            
             const checkboxes = document.querySelectorAll('.group-user-chk:checked');
-            let selectedMembers = [];
-            let selectedSessionIds = [];
+            let selectedMembers = [], selectedSessionIds = [];
             checkboxes.forEach(chk => {
                 selectedMembers.push(chk.value);
                 if (chk.dataset.sessionId) selectedSessionIds.push(chk.dataset.sessionId);
             });
-
-            if (selectedMembers.length === 0) {
-                alert('אנא בחר לפחות משתמש אחד לקבוצה');
-                return;
-            }
-
-            socket.emit('create-group-room', {
-                roomName: groupName,
-                selectedMembers: selectedMembers,
-                selectedSessionIds: selectedSessionIds
-            });
+            if (selectedMembers.length === 0) { alert('אנא בחר לפחות משתמש אחד לקבוצה'); return; }
+            socket.emit('create-group-room', { roomName: groupName, selectedMembers, selectedSessionIds });
             closeGroupModal();
             document.getElementById('group-name-input').value = '';
         }
@@ -1040,9 +1111,7 @@
             if (currentRoomId === 'public') return;
             let room = globalRooms[currentRoomId];
             if (!room) return;
-
             document.getElementById('info-group-title').innerText = room.name;
-
             let isGroupAdmin = room.admins && room.admins.includes(currentNickname);
             let hasActionAccess = isGroupAdmin || isUserAdmin;
 
@@ -1053,7 +1122,6 @@
                     <button onclick="saveRoomName()" style="background:#0084ff; color:white; border:none; padding:6px 10px; border-radius:4px; cursor:pointer; font-size:12px;">שנה שם</button>
                 </div>
             `;
-
             if (hasActionAccess) {
                 settingsArea.innerHTML += `
                     <div style="font-size:11px; color:#555; display:flex; flex-direction:column; gap:4px; margin-top:5px;">
@@ -1093,41 +1161,27 @@
             });
 
             let addBtn = document.getElementById('add-member-btn');
-            if (hasActionAccess || room.settings.addMembersBy === 'all') {
-                addBtn.style.display = 'block';
-            } else {
-                addBtn.style.display = 'none';
-            }
-
+            addBtn.style.display = (hasActionAccess || room.settings.addMembersBy === 'all') ? 'block' : 'none';
             document.getElementById('group-info-modal').style.display = 'flex';
         }
-
-        function closeGroupInfoModal() {
-            document.getElementById('group-info-modal').style.display = 'none';
-        }
-
+        function closeGroupInfoModal() { document.getElementById('group-info-modal').style.display = 'none'; }
         function saveRoomName() {
             let newName = document.getElementById('edit-room-name-input').value.trim();
-            if (!newName) return;
-            socket.emit('update-group-settings', { roomId: currentRoomId, newName: newName });
+            if (newName) socket.emit('update-group-settings', { roomId: currentRoomId, newName });
         }
-
         function saveGroupPermissions() {
-            let editNameBy = document.getElementById('setting-edit-name').value;
-            let addMembersBy = document.getElementById('setting-add-members').value;
-            socket.emit('update-group-settings', { roomId: currentRoomId, settings: { editNameBy, addMembersBy } });
+            socket.emit('update-group-settings', {
+                roomId: currentRoomId,
+                settings: {
+                    editNameBy: document.getElementById('setting-edit-name').value,
+                    addMembersBy: document.getElementById('setting-add-members').value
+                }
+            });
         }
-
-        function promoteAdmin(nick) {
-            socket.emit('manage-group-member', { roomId: currentRoomId, targetNickname: nick, action: 'promote' });
-        }
-        function demoteAdmin(nick) {
-            socket.emit('manage-group-member', { roomId: currentRoomId, targetNickname: nick, action: 'demote' });
-        }
+        function promoteAdmin(nick) { socket.emit('manage-group-member', { roomId: currentRoomId, targetNickname: nick, action: 'promote' }); }
+        function demoteAdmin(nick) { socket.emit('manage-group-member', { roomId: currentRoomId, targetNickname: nick, action: 'demote' }); }
         function removeMemberFromGroup(nick) {
-            if (confirm(`להסיר את ${nick} מהקבוצה?`)) {
-                socket.emit('manage-group-member', { roomId: currentRoomId, targetNickname: nick, action: 'remove' });
-            }
+            if (confirm(`להסיר את ${nick} מהקבוצה?`)) socket.emit('manage-group-member', { roomId: currentRoomId, targetNickname: nick, action: 'remove' });
         }
 
         function openAddMembersModal() {
@@ -1135,112 +1189,69 @@
             if (!room) return;
             let container = document.getElementById('add-members-checkboxes');
             container.innerHTML = '';
-
             globalUsers.forEach(u => {
                 const uSessId = u.sessionId || u.id;
                 const alreadyInRoom = (room.memberSessionIds && room.memberSessionIds.includes(uSessId)) || (room.members && room.members.includes(u.nickname));
                 if (!alreadyInRoom) {
                     const label = document.createElement('label');
-                    label.style.display = 'flex';
-                    label.style.alignItems = 'center';
-                    label.style.gap = '6px';
-                    label.style.fontSize = '13px';
-                    label.style.cursor = 'pointer';
+                    label.style.display = 'flex'; label.style.alignItems = 'center'; label.style.gap = '6px'; label.style.fontSize = '13px'; label.style.cursor = 'pointer';
                     label.innerHTML = `<input type="checkbox" value="${u.nickname}" data-session-id="${uSessId}" class="add-user-chk"> ${u.nickname}`;
                     container.appendChild(label);
                 }
             });
             document.getElementById('add-members-modal').style.display = 'flex';
         }
-
-        function closeAddMembersModal() {
-            document.getElementById('add-members-modal').style.display = 'none';
-        }
-
+        function closeAddMembersModal() { document.getElementById('add-members-modal').style.display = 'none'; }
         function confirmAddMembers() {
             const checkboxes = document.querySelectorAll('.add-user-chk:checked');
-            let newMembers = [];
-            let newSessionIds = [];
-            checkboxes.forEach(chk => {
-                newMembers.push(chk.value);
-                if (chk.dataset.sessionId) newSessionIds.push(chk.dataset.sessionId);
-            });
-            if (newMembers.length === 0) return;
-
-            socket.emit('add-members-to-group', {
-                roomId: currentRoomId,
-                newMembers: newMembers,
-                newSessionIds: newSessionIds
-            });
+            let newMembers = [], newSessionIds = [];
+            checkboxes.forEach(chk => { newMembers.push(chk.value); if (chk.dataset.sessionId) newSessionIds.push(chk.dataset.sessionId); });
+            if (!newMembers.length) return;
+            socket.emit('add-members-to-group', { roomId: currentRoomId, newMembers, newSessionIds });
             closeAddMembersModal();
         }
-
         function leaveCurrentGroup() {
-            if (confirm('האם אתה בטוח שברצונך לעזוב את הקבוצה?')) {
-                socket.emit('leave-group', currentRoomId);
-            }
+            if (confirm('האם אתה בטוח שברצונך לעזוב את הקבוצה?')) socket.emit('leave-group', currentRoomId);
         }
 
-        socket.on('left-room-success', () => {
-            closeGroupInfoModal();
-            switchToRoom('public', 'צ\'אט קבוצתי');
-        });
-
+        socket.on('left-room-success', () => { closeGroupInfoModal(); switchToRoom('public', 'צ\'אט קבוצתי'); });
         socket.on('room-settings-updated', (updatedRoom) => {
             globalRooms[currentRoomId] = updatedRoom;
             chatTitle.innerText = updatedRoom.name;
-            if (document.getElementById('group-info-modal').style.display === 'flex') {
-                openGroupInfoModal();
-            }
+            if (document.getElementById('group-info-modal').style.display === 'flex') openGroupInfoModal();
         });
-
-        socket.on('error-msg', (msg) => {
-            alert(msg);
-        });
-
+        socket.on('error-msg', (msg) => alert(msg));
         socket.on('room-created', (roomId) => {
             let roomObj = globalRooms[roomId];
             switchToRoom(roomId, roomObj ? roomObj.name : 'צ\'אט אישי');
         });
-
         socket.on('room-notification', (data) => {
             if (currentRoomId !== data.roomId) {
                 unreadRoomsMap[data.roomId] = true;
                 updateGlobalBadge();
-                if (typeof updateSidebarUI === 'function') updateSidebarUI();
+                updateSidebarUI();
             }
         });
 
         function updateGlobalBadge() {
-            let totalUnread = Object.values(unreadRoomsMap).filter(val => val === true).length;
-            if (totalUnread > 0) {
-                menuGlobalBadge.innerText = totalUnread;
-                menuGlobalBadge.style.display = 'inline-block';
-            } else {
-                menuGlobalBadge.style.display = 'none';
-            }
+            let totalUnread = Object.values(unreadRoomsMap).filter(v => v === true).length;
+            menuGlobalBadge.innerText = totalUnread;
+            menuGlobalBadge.style.display = totalUnread > 0 ? 'inline-block' : 'none';
         }
 
         function switchToRoom(roomId, roomTitle) {
             currentRoomId = roomId;
             unreadRoomsMap[roomId] = false;
             updateGlobalBadge();
-
-            let finalTitle = roomTitle;
-            if ((!finalTitle || finalTitle === 'undefined') && globalRooms[roomId]) {
-                finalTitle = globalRooms[roomId].name;
-            }
-            chatTitle.innerText = finalTitle || (roomId === 'public' ? 'צ\'אט קבוצתי' : 'צ\'אט אישי');
+            let finalTitle = roomTitle || (globalRooms[roomId] && globalRooms[roomId].name) || (roomId === 'public' ? 'צ\'אט קבוצתי' : 'צ\'אט אישי');
+            chatTitle.innerText = finalTitle;
             sidebar.classList.remove('open');
             socket.emit('switch-room', roomId);
-            if (typeof updateSidebarUI === 'function') updateSidebarUI();
+            updateSidebarUI();
         }
 
         socket.on('room-deleted-by-admin', (roomId) => {
-            if (currentRoomId === roomId) {
-                alert('הצ\'אט הזה נמחק.');
-                switchToRoom('public', 'צ\'אט קבוצתי');
-            }
+            if (currentRoomId === roomId) { alert('הצ\'אט הזה נמחק.'); switchToRoom('public', 'צ\'אט קבוצתי'); }
         });
 
         socket.on('load-messages', (msgs) => {
@@ -1250,12 +1261,7 @@
             chatMessages.scrollTop = chatMessages.scrollHeight;
             socket.emit('mark-as-read');
         });
-
-        socket.on('new-message', (data) => {
-            activeMessagesData.push(data);
-            appendMessage(data, true);
-        });
-
+        socket.on('new-message', (data) => { activeMessagesData.push(data); appendMessage(data, true); });
         socket.on('update-messages-status', (msgs) => {
             activeMessagesData = msgs;
             msgs.forEach(data => {
@@ -1269,24 +1275,21 @@
                 }
             });
         });
-
         socket.on('message-deleted', (messageId) => {
             activeMessagesData = activeMessagesData.filter(m => m.id !== messageId);
             const div = document.getElementById(messageId);
             if (div) div.remove();
         });
-
         socket.on('message-reaction-updated', (data) => {
             const msg = activeMessagesData.find(m => m.id === data.messageId);
-            if (msg) {
-                msg.reactions = data.reactions;
-                updateMessageReactionsDOM(data.messageId, msg.reactions);
-            }
+            if (msg) { msg.reactions = data.reactions; updateMessageReactionsDOM(data.messageId, msg.reactions); }
         });
 
-        socket.on('banned', (reason) => {
-            alert('הושתה עליך חסימה ממערכת הצ\'אט: ' + (reason || 'אין כניסה.'));
-            localStorage.clear();
+        socket.on('banned', (payload) => {
+            const isObj = payload && typeof payload === 'object';
+            const reason = isObj ? payload.reason : payload;
+            const expiresAt = isObj && payload.expiresAt ? new Date(payload.expiresAt).toLocaleTimeString('he-IL') : '';
+            alert('הושתה עליך חסימה ממערכת הצ\'אט: ' + (reason || 'אין כניסה.') + (expiresAt ? ` עד ${expiresAt}.` : ''));
             sessionStorage.clear();
             window.location.reload();
         });
@@ -1300,22 +1303,14 @@
                 handleScrollAfterAppend(shouldScrollCheck);
                 return;
             }
-
             const div = document.createElement('div');
-            let isMyMsg = data.senderSessionId
-                ? (data.senderSessionId === currentSessionId)
-                : (data.senderSocketId ? (data.senderSocketId === socket.id) : (data.nickname === currentNickname));
+            let isMyMsg = data.senderSessionId ? (data.senderSessionId === currentSessionId) : (data.senderSocketId === socket.id);
             div.className = `message ${isMyMsg ? 'my-message' : ''}`;
             div.id = data.id;
 
             let badgeHtml = data.role ? `<span class="badge">${data.role}</span>` : '';
             let canDelete = isMyMsg || isUserAdmin;
-
-            let quotedHtml = '';
-            if (data.replyTo) {
-                quotedHtml = `<div class="quoted-box"><strong>${data.replyTo.nickname}:</strong> ${data.replyTo.text || 'מדיה'}</div>`;
-            }
-
+            let quotedHtml = data.replyTo ? `<div class="quoted-box"><strong>${data.replyTo.nickname}:</strong> ${data.replyTo.text || 'מדיה'}</div>` : '';
             let contentHtml = '';
             if (data.type === 'image' && data.mediaData) {
                 contentHtml = `<img src="${data.mediaData}" style="max-width:180px; max-height:180px; border-radius:6px; margin-top:4px; cursor:pointer; object-fit:cover;" onclick="openImageViewer('${data.mediaData}')">`;
@@ -1324,8 +1319,6 @@
             } else {
                 contentHtml = `<span class="msg-text">${data.text}</span>`;
             }
-
-            let timeString = data.time || '';
 
             div.innerHTML = `
                 <button class="msg-menu-btn" onclick="toggleMsgMenu('${data.id}')">⋮</button>
@@ -1345,19 +1338,14 @@
                 ${contentHtml}
                 <div class="reactions-container" id="reactions-${data.id}"></div>
                 <div class="msg-footer">
-                    <span>${timeString}</span>
+                    <span>${data.time || ''}</span>
                     <span class="read-receipt ${data.isAllRead ? 'blue' : 'gray'}">${data.isAllRead ? '✓✓' : '✓'}</span>
                 </div>
             `;
 
             let touchStartX = 0;
             div.addEventListener('touchstart', (e) => { touchStartX = e.touches[0].clientX; });
-            div.addEventListener('touchend', (e) => {
-                let touchEndX = e.changedTouches[0].clientX;
-                if (touchEndX - touchStartX > 50) {
-                    startReply(data.id);
-                }
-            });
+            div.addEventListener('touchend', (e) => { if (e.changedTouches[0].clientX - touchStartX > 50) startReply(data.id); });
 
             chatMessages.appendChild(div);
             updateMessageReactionsDOM(data.id, data.reactions || {});
@@ -1369,7 +1357,6 @@
             const container = document.getElementById(`reactions-${msgId}`);
             if (!container) return;
             container.innerHTML = '';
-            
             let emojiToNames = {};
             for (let key in reactionsObj) {
                 let entry = reactionsObj[key];
@@ -1378,21 +1365,15 @@
                 if (!emojiToNames[emoji]) emojiToNames[emoji] = [];
                 emojiToNames[emoji].push(nick);
             }
-
             for (let emoji in emojiToNames) {
-                let namesList = emojiToNames[emoji].join(', ');
                 const badge = document.createElement('div');
                 badge.className = 'reaction-badge';
-                badge.innerHTML = `${emoji} <span>${emojiToNames[emoji].length}</span><div class="reaction-tooltip">${namesList}</div>`;
+                badge.innerHTML = `${emoji} <span>${emojiToNames[emoji].length}</span><div class="reaction-tooltip">${emojiToNames[emoji].join(', ')}</div>`;
                 container.appendChild(badge);
             }
         }
 
-        function addReaction(msgId, emoji) {
-            socket.emit('reaction-message', { messageId: msgId, emoji: emoji });
-            toggleMsgMenu(msgId);
-        }
-
+        function addReaction(msgId, emoji) { socket.emit('reaction-message', { messageId: msgId, emoji }); toggleMsgMenu(msgId); }
         function startReply(msgId) {
             const msg = activeMessagesData.find(m => m.id === msgId);
             if (!msg) return;
@@ -1402,18 +1383,9 @@
             chatInput.focus();
             toggleMsgMenu(msgId);
         }
-
-        function cancelReply() {
-            currentReplyingTo = null;
-            replyPreviewContainer.style.display = 'none';
-            replyPreviewContent.innerHTML = '';
-        }
-
+        function cancelReply() { currentReplyingTo = null; replyPreviewContainer.style.display = 'none'; replyPreviewContent.innerHTML = ''; }
         function handleScrollAfterAppend(shouldScrollCheck) {
-            if (!shouldScrollCheck) {
-                chatMessages.scrollTop = chatMessages.scrollHeight;
-                return;
-            }
+            if (!shouldScrollCheck) { chatMessages.scrollTop = chatMessages.scrollHeight; return; }
             if (isUserScrolledUp) {
                 unreadScrolledCount++;
                 scrollBottomBtn.style.display = 'flex';
@@ -1423,41 +1395,20 @@
                 chatMessages.scrollTop = chatMessages.scrollHeight;
             }
         }
-
         function toggleMsgMenu(msgId) {
-            document.querySelectorAll('.msg-dropdown').forEach(d => {
-                if (d.id !== `dropdown-${msgId}`) d.style.display = 'none';
-            });
+            document.querySelectorAll('.msg-dropdown').forEach(d => { if (d.id !== `dropdown-${msgId}`) d.style.display = 'none'; });
             const menu = document.getElementById(`dropdown-${msgId}`);
             if (menu) menu.style.display = menu.style.display === 'block' ? 'none' : 'block';
         }
-
-        function deleteMessage(msgId) {
-            if (confirm('האם למחוק הודעה זו?')) {
-                socket.emit('delete-message', msgId);
-            }
-            toggleMsgMenu(msgId);
-        }
+        function deleteMessage(msgId) { if (confirm('האם למחוק הודעה זו?')) socket.emit('delete-message', msgId); toggleMsgMenu(msgId); }
 
         socket.on('update-data', (data) => {
-            const rawUsers = Array.isArray(data.allUsers) ? data.allUsers : [];
-            const dedupedBySession = new Map();
-            rawUsers.forEach(u => {
-                const key = u.sessionId || u.id;
-                if (!dedupedBySession.has(key)) {
-                    dedupedBySession.set(key, u);
-                }
-            });
-            globalUsers = Array.from(dedupedBySession.values());
-
+            globalUsers = Array.isArray(data.allUsers) ? data.allUsers : [];
+            activeBannedNicknames = (data.activeBans && Array.isArray(data.activeBans.nicknames)) ? data.activeBans.nicknames : [];
             const myEntry = globalUsers.find(u => (u.sessionId || u.id) === currentSessionId || u.id === socket.id);
             if (myEntry) {
-                canSendImages = myEntry.canSendImages;
-                if (canSendImages) {
-                    imageUploadBtn.style.display = 'inline-block';
-                } else {
-                    imageUploadBtn.style.display = 'none';
-                }
+                canSendImages = Boolean(myEntry.canSendImages);
+                imageUploadBtn.style.display = canSendImages ? 'inline-block' : 'none';
             }
             globalRooms = data.privateRooms || {};
             updateSidebarUI();
@@ -1466,29 +1417,24 @@
         function formatLastSeen(lastSeenValue) {
             if (!lastSeenValue) return 'לא ידוע';
             if (typeof lastSeenValue === 'string') return lastSeenValue;
-
             const lastDate = new Date(lastSeenValue);
             const now = new Date();
-
-            const timeStr = lastDate.toLocaleTimeString('he-IL', {
-                timeZone: 'Asia/Jerusalem',
-                hour: '2-digit',
-                minute: '2-digit'
-            });
-
+            const timeStr = lastDate.toLocaleTimeString('he-IL', { timeZone: 'Asia/Jerusalem', hour: '2-digit', minute: '2-digit' });
             const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
             const lastDayStart = new Date(lastDate.getFullYear(), lastDate.getMonth(), lastDate.getDate());
             const diffDays = Math.round((todayStart - lastDayStart) / (1000 * 60 * 60 * 24));
+            if (diffDays === 0) return `היום ב-${timeStr}`;
+            if (diffDays === 1) return `אתמול ב-${timeStr}`;
+            return `ביום ${lastDate.getDate().toString().padStart(2,'0')}/${(lastDate.getMonth()+1).toString().padStart(2,'0')} ב-${timeStr}`;
+        }
 
-            if (diffDays === 0) {
-                return timeStr;
-            } else if (diffDays === 1) {
-                return `אתמול ב-${timeStr}`;
-            } else {
-                const day = lastDate.getDate().toString().padStart(2, '0');
-                const month = (lastDate.getMonth() + 1).toString().padStart(2, '0');
-                return `ביום ${day}/${month} ב-${timeStr}`;
-            }
+        function getSortedUsersForList() {
+            return [...globalUsers].sort((a, b) => {
+                if (a.online !== b.online) return a.online ? -1 : 1;
+                const timeA = typeof a.lastSeen === 'number' ? a.lastSeen : (a.joinedAt || 0);
+                const timeB = typeof b.lastSeen === 'number' ? b.lastSeen : (b.joinedAt || 0);
+                return timeB - timeA;
+            });
         }
 
         function updateSidebarUI() {
@@ -1511,44 +1457,83 @@
             groupBtn.onclick = openGroupModal;
             sidebarContent.appendChild(groupBtn);
 
+            const sortedUsers = getSortedUsersForList();
+
             if (isUserAdmin) {
-                sidebarTitle.innerText = "פאנל ניהול סודי 🛡️";
+                sidebarTitle.innerText = `פאנל ניהול סודי 🛡️ (${adminReports.length})`;
 
                 const clearChatBtn = document.createElement('button');
                 clearChatBtn.className = 'menu-action-btn';
                 clearChatBtn.style.backgroundColor = '#e53935';
                 clearChatBtn.style.marginTop = '4px';
                 clearChatBtn.innerText = '🗑️ נקה היסטוריית צ\'אט נוכחי';
-                clearChatBtn.onclick = () => {
-                    if (confirm('האם לנקות את ההודעות בצ\'אט הנוכחי?')) {
-                        socket.emit('clear-current-chat', currentRoomId);
-                    }
-                };
+                clearChatBtn.onclick = () => { if (confirm('האם לנקות את ההודעות בצ\'אט הנוכחי?')) socket.emit('clear-current-chat', currentRoomId); };
                 sidebarContent.appendChild(clearChatBtn);
 
-                let adminHeaderTitle = document.createElement('div');
-                adminHeaderTitle.innerHTML = '<br><strong style="color:#d32f2f; font-size:13px;">👥 רשימת משתמשים והרשאות:</strong>';
-                sidebarContent.appendChild(adminHeaderTitle);
+                const repTitle = document.createElement('div');
+                repTitle.innerHTML = '<br><strong style="color:#d32f2f; font-size:13px;">🚨 דיווחים:</strong>';
+                sidebarContent.appendChild(repTitle);
 
-                globalUsers.forEach(user => {
-                    const userSessId = user.sessionId || user.id;
-                    if (userSessId !== currentSessionId) {
+                if (!adminReports.length) {
+                    const empty = document.createElement('div');
+                    empty.style.fontSize = '12px'; empty.style.color = '#777';
+                    empty.innerText = 'אין דיווחים פתוחים.';
+                    sidebarContent.appendChild(empty);
+                } else {
+                    adminReports.forEach(rep => {
                         const item = document.createElement('div');
-                        item.className = 'user-mgmt-item';
-                        let statusHtml = user.online ? `<span class="online-status">מחובר</span>` : `<span class="offline-status">נראה: ${formatLastSeen(user.lastSeen)}</span>`;
-                        let imgPermText = user.canSendImages ? '🖼️ תמונות: מותר' : '🖼️ תמונות: חסום';
-                        let imgBtnColor = user.canSendImages ? '#4caf50' : '#777';
-
+                        item.className = 'report-item';
                         item.innerHTML = `
-                            <span style="flex:1;"><strong>${user.nickname}</strong><br>${statusHtml}</span>
-                            <div style="display:flex; gap:2px; flex-wrap:wrap; justify-content:flex-end;">
-                                <button style="background:${imgBtnColor};color:white;border:none;padding:3px 5px;border-radius:3px;cursor:pointer;font-size:10px;" onclick="toggleImagePermissionConfirm('${userSessId}', '${user.nickname}', ${user.canSendImages})">${imgPermText}</button>
-                                <button style="background:#0084ff;color:white;border:none;padding:3px 5px;border-radius:3px;cursor:pointer;" onclick="createPrivateChatWithUser('${user.nickname}', '${user.id}', '${userSessId}')">צ'אט</button>
-                                <button style="background:#e53935;color:white;border:none;padding:3px 5px;border-radius:3px;cursor:pointer;" onclick="openBanModal('${userSessId}')">חסום</button>
+                            <div style="flex:1;">
+                                <strong>${rep.targetNickname}</strong> <small>(מאת ${rep.reporterNick}, ${rep.time})</small><br>
+                                <span>${rep.reason}</span>
+                            </div>
+                            <div style="display:flex;flex-direction:column;gap:3px;">
+                                <button style="background:#e53935;color:white;border:none;padding:3px 6px;border-radius:3px;cursor:pointer;" onclick="openBanModal('${rep.targetSessionId || ''}','${rep.targetNickname}','${rep.id}')">חסום</button>
+                                <button style="background:#607d8b;color:white;border:none;padding:3px 6px;border-radius:3px;cursor:pointer;" onclick="dismissReport('${rep.id}')">סגור</button>
                             </div>
                         `;
                         sidebarContent.appendChild(item);
-                    }
+                    });
+                }
+
+                if (activeBannedNicknames.length) {
+                    const banTitle = document.createElement('div');
+                    banTitle.innerHTML = '<br><strong style="color:#e65100; font-size:13px;">⏳ כינויים חסומים זמנית:</strong>';
+                    sidebarContent.appendChild(banTitle);
+                    activeBannedNicknames.forEach(b => {
+                        const until = new Date(b.expiresAt).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' });
+                        const item = document.createElement('div');
+                        item.className = 'user-mgmt-item';
+                        item.innerHTML = `<span><strong>${b.nickname}</strong><br><small>עד ${until}</small></span><button style="background:#4caf50;color:white;border:none;padding:3px 6px;border-radius:3px;cursor:pointer;" onclick="unbanNickname('${b.nickname}')">שחרר</button>`;
+                        sidebarContent.appendChild(item);
+                    });
+                }
+
+                let adminHeaderTitle = document.createElement('div');
+                adminHeaderTitle.innerHTML = '<br><strong style="color:#d32f2f; font-size:13px;">👥 כל המשתמשים שנרשמו והרשאות:</strong>';
+                sidebarContent.appendChild(adminHeaderTitle);
+
+                sortedUsers.forEach(user => {
+                    const userSessId = user.sessionId || user.id;
+                    const isMe = userSessId === currentSessionId;
+                    const item = document.createElement('div');
+                    item.className = 'user-mgmt-item';
+                    let statusHtml = user.online ? `<span class="online-status">מחובר כעת</span>` : `<span class="offline-status">נראה לאחרונה: ${formatLastSeen(user.lastSeen)}</span>`;
+                    let imgPermText = user.canSendImages ? '🖼️ תמונות: מותר' : '🖼️ תמונות: חסום';
+                    let imgBtnColor = user.canSendImages ? '#4caf50' : '#777';
+
+                    item.innerHTML = `
+                        <span style="flex:1;"><strong>${user.nickname}</strong> ${isMe ? '<small style="color:#0084ff;">(אתה)</small>' : ''}<br>${statusHtml}</span>
+                        <div style="display:flex; gap:2px; flex-wrap:wrap; justify-content:flex-end;">
+                            <button style="background:${imgBtnColor};color:white;border:none;padding:3px 5px;border-radius:3px;cursor:pointer;font-size:10px;" onclick="toggleImagePermissionConfirm('${userSessId}', '${user.nickname}', ${user.canSendImages})">${imgPermText}</button>
+                            ${!isMe ? `
+                                <button style="background:#0084ff;color:white;border:none;padding:3px 5px;border-radius:3px;cursor:pointer;" onclick="createPrivateChatWithUser('${user.nickname}', '${user.id}', '${userSessId}')">צ'אט</button>
+                                <button style="background:#e53935;color:white;border:none;padding:3px 5px;border-radius:3px;cursor:pointer;" onclick="openBanModal('${userSessId}', '${user.nickname}')">חסום</button>
+                            ` : ''}
+                        </div>
+                    `;
+                    sidebarContent.appendChild(item);
                 });
 
                 let roomsHeader = document.createElement('div');
@@ -1561,10 +1546,7 @@
                     const roomItem = document.createElement('div');
                     roomItem.className = 'room-item';
                     roomItem.innerHTML = `
-                        <div style="flex:1;">
-                            <strong>${r.name}</strong> ${notifyBadge}<br>
-                            <small style="color:#666;">משתתפים: ${(r.members || []).join(', ')}</small>
-                        </div>
+                        <div style="flex:1;"><strong>${r.name}</strong> ${notifyBadge}<br><small style="color:#666;">משתתפים: ${(r.members || []).join(', ')}</small></div>
                         <div style="display:flex; gap:3px;">
                             <button class="enter-room-btn" data-roomid="${rId}" data-roomname="${r.name}" style="background:#0084ff;color:white;border:none;padding:3px 6px;border-radius:3px;cursor:pointer;">הכנס</button>
                             <button style="background:#e53935;color:white;border:none;padding:3px 6px;border-radius:3px;cursor:pointer;" onclick="deletePrivateRoom('${rId}')">מחק</button>
@@ -1572,26 +1554,23 @@
                     `;
                     sidebarContent.appendChild(roomItem);
                 }
-
             } else {
-                sidebarTitle.innerText = "משתמשים מחוברים";
-                
+                sidebarTitle.innerText = "משתמשים רשומים";
                 let usersHeaderTitle = document.createElement('div');
-                usersHeaderTitle.innerHTML = '<br><strong style="color:#2e7d32; font-size:13px;">👥 רשימת משתמשים:</strong>';
+                usersHeaderTitle.innerHTML = '<br><strong style="color:#2e7d32; font-size:13px;">👥 כל המשתמשים שנרשמו:</strong>';
                 sidebarContent.appendChild(usersHeaderTitle);
 
-                globalUsers.forEach(user => {
+                sortedUsers.forEach(user => {
                     const userSessId = user.sessionId || user.id;
-                    if (userSessId !== currentSessionId) {
-                        const item = document.createElement('div');
-                        item.className = 'user-mgmt-item';
-                        let statusHtml = user.online ? `<span class="online-status">מחובר כעת</span>` : `<span class="offline-status">התחבר ב-${formatLastSeen(user.lastSeen)}</span>`;
-                        item.innerHTML = `
-                            <span style="flex:1;"><strong>${user.nickname}</strong><br>${statusHtml}</span>
-                            <button style="background:#0084ff;color:white;border:none;padding:4px 8px;border-radius:3px;cursor:pointer;font-weight:bold;" onclick="createPrivateChatWithUser('${user.nickname}', '${user.id}', '${userSessId}')">💬 צ'אט</button>
-                        `;
-                        sidebarContent.appendChild(item);
-                    }
+                    const isMe = userSessId === currentSessionId;
+                    const item = document.createElement('div');
+                    item.className = 'user-mgmt-item';
+                    let statusHtml = user.online ? `<span class="online-status">מחובר כעת</span>` : `<span class="offline-status">נראה לאחרונה: ${formatLastSeen(user.lastSeen)}</span>`;
+                    item.innerHTML = `
+                        <span style="flex:1;"><strong>${user.nickname}</strong> ${isMe ? '<small style="color:#0084ff;">(אתה)</small>' : ''}<br>${statusHtml}</span>
+                        ${!isMe ? `<button style="background:#0084ff;color:white;border:none;padding:4px 8px;border-radius:3px;cursor:pointer;font-weight:bold;" onclick="createPrivateChatWithUser('${user.nickname}', '${user.id}', '${userSessId}')">💬 צ'אט</button>` : ''}
+                    `;
+                    sidebarContent.appendChild(item);
                 });
 
                 let roomsHeader = document.createElement('div');
@@ -1608,23 +1587,15 @@
                         const roomItem = document.createElement('div');
                         roomItem.className = 'room-item';
                         roomItem.innerHTML = `
-                            <div style="flex:1;">
-                                <strong>${r.name}</strong> ${notifyBadge}<br>
-                                <small style="color:#666;">משתתפים: ${(r.members || []).join(', ')}</small>
-                            </div>
-                            <div>
-                                <button class="enter-room-btn" data-roomid="${rId}" data-roomname="${r.name}" style="background:#0084ff;color:white;border:none;padding:3px 6px;border-radius:3px;cursor:pointer;">הכנס</button>
-                            </div>
+                            <div style="flex:1;"><strong>${r.name}</strong> ${notifyBadge}<br><small style="color:#666;">משתתפים: ${(r.members || []).join(', ')}</small></div>
+                            <div><button class="enter-room-btn" data-roomid="${rId}" data-roomname="${r.name}" style="background:#0084ff;color:white;border:none;padding:3px 6px;border-radius:3px;cursor:pointer;">הכנס</button></div>
                         `;
                         sidebarContent.appendChild(roomItem);
                     }
                 }
-
                 if (!hasMyRooms) {
                     const noRoomsMsg = document.createElement('div');
-                    noRoomsMsg.style.fontSize = '12px';
-                    noRoomsMsg.style.color = '#888';
-                    noRoomsMsg.style.padding = '4px';
+                    noRoomsMsg.style.fontSize = '12px'; noRoomsMsg.style.color = '#888'; noRoomsMsg.style.padding = '4px';
                     noRoomsMsg.innerText = 'אין צ\'אטים פרטיים פעילים';
                     sidebarContent.appendChild(noRoomsMsg);
                 }
@@ -1632,38 +1603,47 @@
 
             setTimeout(() => {
                 document.querySelectorAll('.enter-room-btn').forEach(btn => {
-                    btn.onclick = function() {
-                        switchToRoom(this.dataset.roomid, this.dataset.roomname);
-                    };
+                    btn.onclick = function() { switchToRoom(this.dataset.roomid, this.dataset.roomname); };
                 });
             }, 50);
         }
 
         function deletePrivateRoom(roomId) {
-            if (confirm('האם אתה בטוח שברצונך למחק את החדר הזה לצמיתות?')) {
-                socket.emit('delete-private-room', roomId);
-            }
+            if (confirm('האם אתה בטוח שברצונך למחק את החדר הזה לצמיתות?')) socket.emit('delete-private-room', roomId);
         }
 
-        let selectedTargetIdForBan = null;
-        function openBanModal(targetId) {
-            selectedTargetIdForBan = targetId;
+        function openBanModal(targetId, targetNickname = '', reportId = null) {
+            pendingBanTarget = { targetId, targetNickname, reportId };
+            document.getElementById('ban-target-label').innerText = `חסימת "${targetNickname}" כולל הכינוי בזמן הטיימר`;
+            document.getElementById('ban-duration-select').value = '3600000';
+            toggleCustomBanInputs();
             document.getElementById('ban-modal').style.display = 'flex';
         }
-        function closeBanModal() {
-            document.getElementById('ban-modal').style.display = 'none';
-            selectedTargetIdForBan = null;
+        function closeBanModal() { document.getElementById('ban-modal').style.display = 'none'; pendingBanTarget = null; }
+        function toggleCustomBanInputs() {
+            document.getElementById('custom-ban-wrap').style.display = document.getElementById('ban-duration-select').value === 'custom' ? 'flex' : 'none';
         }
         function confirmBanUser() {
-            if (!selectedTargetIdForBan) return;
-            socket.emit('ban-user', { targetId: selectedTargetIdForBan, durationMs: 3600*1000 });
+            if (!pendingBanTarget) return;
+            const sel = document.getElementById('ban-duration-select').value;
+            let durationMs = Number(sel);
+            if (sel === 'custom') {
+                const val = Number(document.getElementById('custom-ban-value').value);
+                const unit = Number(document.getElementById('custom-ban-unit').value);
+                durationMs = val * unit;
+            }
+            socket.emit('ban-user', {
+                targetId: pendingBanTarget.targetId,
+                targetNickname: pendingBanTarget.targetNickname,
+                durationMs,
+                reportId: pendingBanTarget.reportId
+            });
             closeBanModal();
         }
+        function unbanNickname(nickname) { socket.emit('unban-nickname', nickname); }
 
         function leaveChat() {
             if (confirm('לעזוב את הקבוצה?')) {
-                localStorage.removeItem('chat_nickname');
-                localStorage.removeItem('chat_is_admin');
                 sessionStorage.clear();
                 window.location.reload();
             }
