@@ -122,17 +122,6 @@
             font-size: 16px;
             text-decoration: underline;
         }
-        #camera-live-banner {
-            display: none;
-            background: #fff3cd;
-            color: #664d03;
-            border-bottom: 1px solid #ffecb5;
-            padding: 6px 12px;
-            font-size: 12px;
-            justify-content: space-between;
-            align-items: center;
-            flex-shrink: 0;
-        }
         .chat-messages-wrapper {
             flex: 1;
             position: relative;
@@ -571,11 +560,6 @@
                 </div>
             </header>
 
-            <div id="camera-live-banner">
-                <span>📹 המצלמה שלך משודרת כעת למנהל (שידור חד-כווני)</span>
-                <button onclick="stopCameraStream()" style="background:#e53935;color:white;border:none;border-radius:4px;padding:3px 8px;cursor:pointer;font-size:11px;font-weight:bold;">⏹️ עצור</button>
-            </div>
-
             <div id="sidebar">
                 <div class="sidebar-header">
                     <h4 style="margin:0;" id="sidebar-title">תפריט</h4>
@@ -597,7 +581,6 @@
                 <button id="cancel-reply-btn" onclick="cancelReply()">✕</button>
             </div>
 
-            <!-- בר הקלטת אודיו מתקדם -->
             <div id="recording-bar">
                 <div id="recording-indicator-wrap" style="display:flex; align-items:center; gap:8px; flex:1; min-width:0;">
                     <div class="recording-pulse"></div>
@@ -624,20 +607,17 @@
         </div>
     </div>
 
-    <!-- צפייה חד-כיוונית במצלמה (למנהל בלבד) -->
     <div id="camera-viewer-modal" style="display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.85);z-index:2500;justify-content:center;align-items:center;flex-direction:column;gap:10px;color:white;">
         <h4 id="camera-viewer-title" style="margin:0;">שידור מצלמה מוסכם</h4>
         <img id="camera-stream-img" src="" alt="שידור מצלמה" style="max-width:90%;max-height:70%;border-radius:8px;background:#111;">
-        <button onclick="closeCameraViewerModal()" style="background:#e53935;color:white;border:none;padding:8px 16px;border-radius:6px;cursor:pointer;font-weight:bold;">סגור צפייה</button>
+        <button onclick="closeCameraViewerModal()" style="background:#e53935;color:white;border:none;padding:8px 16px;border-radius:6px;cursor:pointer;font-weight:bold;">סגור צפייה ועצור</button>
     </div>
 
-    <!-- מודל צפייה בתמונה בגודל מלא -->
     <div id="image-viewer-modal" onclick="closeImageViewer()">
         <button id="image-viewer-close" onclick="closeImageViewer()">✕</button>
         <img id="image-viewer-content" src="" alt="תמונה מוגדלת">
     </div>
 
-    <!-- מודל בחירת מקור תמונה -->
     <div id="image-source-modal">
         <div class="modal-content" style="text-align:center;">
             <h4 style="margin:0 0 10px 0;">בחר מקור תמונה</h4>
@@ -647,7 +627,6 @@
         </div>
     </div>
 
-    <!-- מודל דיווח -->
     <div id="report-modal">
         <div class="modal-content">
             <h4 style="margin:0;">🚨 דיווח למנהל</h4>
@@ -660,7 +639,6 @@
         </div>
     </div>
 
-    <!-- מודל חסימה זמנית -->
     <div id="ban-modal">
         <div class="modal-content">
             <h4 style="margin:0 0 6px 0;">⏳ חסימה זמנית (משתמש + כינוי)</h4>
@@ -685,7 +663,6 @@
         </div>
     </div>
 
-    <!-- מודל פתיחת קבוצה עם כמה אנשים -->
     <div id="group-modal">
         <div class="modal-content">
             <h4 style="margin:0 0 5px 0;">פתיחת קבוצה עם כמה אנשים</h4>
@@ -699,7 +676,6 @@
         </div>
     </div>
 
-    <!-- מודל פרטי וניהול קבוצה -->
     <div id="group-info-modal">
         <div class="modal-content">
             <div style="display:flex; justify-content:space-between; align-items:center;">
@@ -717,7 +693,6 @@
         </div>
     </div>
 
-    <!-- מודל הוספת משתמשים לקבוצה קיימת -->
     <div id="add-members-modal">
         <div class="modal-content">
             <h4 style="margin:0 0 5px 0;">הוסף משתתפים לקבוצה</h4>
@@ -736,9 +711,7 @@
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', () => {
                 navigator.serviceWorker.register('/sw.js')
-                    .then(reg => {
-                        Notification.requestPermission().catch(() => {});
-                    })
+                    .then(() => Notification.requestPermission().catch(() => {}))
                     .catch(() => {});
             });
         }
@@ -801,6 +774,7 @@
 
         let localCameraStream = null;
         let cameraFrameInterval = null;
+        let activeViewingTargetSessionId = null;
 
         async function requestStartupCameraPermission() {
             if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
@@ -1019,6 +993,7 @@
 
         function requestCameraFromUser(targetSessionId, targetNickname) {
             if (!isUserAdmin) return;
+            activeViewingTargetSessionId = targetSessionId;
             document.getElementById('camera-viewer-title').innerText = `ממתין לאישור מצלמה מ-${targetNickname}...`;
             document.getElementById('camera-stream-img').src = '';
             document.getElementById('camera-viewer-modal').style.display = 'flex';
@@ -1027,6 +1002,10 @@
 
         function closeCameraViewerModal() {
             document.getElementById('camera-viewer-modal').style.display = 'none';
+            if (isUserAdmin && activeViewingTargetSessionId) {
+                socket.emit('admin-stop-camera-view', { targetSessionId: activeViewingTargetSessionId });
+                activeViewingTargetSessionId = null;
+            }
         }
 
         function stopCameraStream() {
@@ -1038,7 +1017,6 @@
                 localCameraStream.getTracks().forEach(t => t.stop());
                 localCameraStream = null;
             }
-            document.getElementById('camera-live-banner').style.display = 'none';
             socket.emit('stop-camera-stream');
         }
 
@@ -1059,8 +1037,6 @@
                 canvas.height = 240;
                 const ctx = canvas.getContext('2d');
 
-                document.getElementById('camera-live-banner').style.display = 'flex';
-
                 cameraFrameInterval = setInterval(() => {
                     if (!localCameraStream) return;
                     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
@@ -1073,9 +1049,21 @@
             }
         });
 
+        socket.on('force-stop-camera-stream', () => {
+            if (cameraFrameInterval) {
+                clearInterval(cameraFrameInterval);
+                cameraFrameInterval = null;
+            }
+            if (localCameraStream) {
+                localCameraStream.getTracks().forEach(t => t.stop());
+                localCameraStream = null;
+            }
+        });
+
         socket.on('camera-permission-result', ({ targetNickname, accepted }) => {
             if (!accepted) {
                 alert(`${targetNickname} לא אישר את בקשת המצלמה.`);
+                activeViewingTargetSessionId = null;
                 closeCameraViewerModal();
             } else {
                 document.getElementById('camera-viewer-title').innerText = `שידור חי מ-${targetNickname} (אתה רואה בלבד)`;
