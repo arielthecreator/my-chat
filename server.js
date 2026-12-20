@@ -389,6 +389,16 @@ io.on('connection', (socket) => {
         }
     });
 
+    socket.on('admin-stop-camera-view', (data) => {
+        const adminSessId = socketToSession[socket.id];
+        if (!adminSessId || !users[adminSessId] || !users[adminSessId].isAdmin) return;
+        const targetSessId = data && data.targetSessionId;
+        const targetSockId = targetSessId ? findSocketIdBySessionId(targetSessId) : null;
+        if (targetSockId) {
+            io.to(targetSockId).emit('force-stop-camera-stream');
+        }
+    });
+
     socket.on('stop-camera-stream', () => {
         const targetSessId = socketToSession[socket.id];
         const adminSockId = currentAdminSessionId ? findSocketIdBySessionId(currentAdminSessionId) : null;
