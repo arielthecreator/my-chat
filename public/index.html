@@ -472,7 +472,7 @@
             background: #fafafa;
         }
         .emoji-picker-row span { cursor: pointer; font-size: 16px; }
-        
+
         #ban-modal, #group-modal, #group-info-modal, #add-members-modal, #report-modal, #image-source-modal {
             display: none;
             position: fixed;
@@ -598,10 +598,10 @@
             <form id="chat-form">
                 <input type="file" id="camera-file-input" accept="image/*" capture="environment" style="display:none;" onchange="handleImageSelected(event)">
                 <input type="file" id="gallery-file-input" accept="image/*" style="display:none;" onchange="handleImageSelected(event)">
-                
+
                 <button type="button" class="action-icon-btn" id="image-upload-btn" onclick="openImageOptions()" title="שלח תמונה">📷</button>
                 <button type="button" class="action-icon-btn" id="mic-btn" onclick="startAudioRecording()" title="הקלט הודעה קולית" style="display:inline-block;">🎙️</button>
-                
+
                 <input type="text" id="chat-input" placeholder="כתוב הודעה..." autocomplete="off">
                 <button type="submit">שלח</button>
             </form>
@@ -710,7 +710,6 @@
     <script>
         const socket = io();
 
-        // --- רישום Service Worker להתראות דחיפה אמיתיות ---
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', () => {
                 navigator.serviceWorker.register('/sw.js')
@@ -737,7 +736,7 @@
         const scrollBottomBtn = document.getElementById('scroll-bottom-btn');
         const scrollBottomBadge = document.getElementById('scroll-bottom-badge');
         const typingIndicator = document.getElementById('typing-indicator');
-        
+
         const menuToggle = document.getElementById('menu-toggle');
         const sidebar = document.getElementById('sidebar');
         const closeSidebar = document.getElementById('close-sidebar');
@@ -745,13 +744,12 @@
         const sidebarTitle = document.getElementById('sidebar-title');
         const chatTitle = document.getElementById('chat-title');
         const menuGlobalBadge = document.getElementById('menu-global-badge');
-        
+
         const replyPreviewContainer = document.getElementById('reply-preview-container');
         const replyPreviewContent = document.getElementById('reply-preview-content');
         const imageUploadBtn = document.getElementById('image-upload-btn');
         const recordingBar = document.getElementById('recording-bar');
 
-        // מזהה סשן ייחודי לכרטיסייה כדי לאפשר שני "דוד" בלי פריצה בין חשבונות
         function getOrCreateSessionId() {
             let tabId = sessionStorage.getItem('chat_tab_session_id');
             if (!tabId) {
@@ -761,7 +759,7 @@
             return tabId;
         }
 
-        let currentNickname = sessionStorage.getItem('chat_nickname') || '';
+        let currentNickname = localStorage.getItem('chat_nickname') || '';
         let isUserAdmin = false;
         let currentSessionId = getOrCreateSessionId();
         let canSendImages = false;
@@ -794,9 +792,9 @@
             const nick = nicknameInput.value.trim();
             if (!nick) { alert('אנא הכנס כינוי תקין'); return; }
             currentNickname = nick;
-            sessionStorage.setItem('chat_nickname', currentNickname);
+            localStorage.setItem('chat_nickname', currentNickname);
             currentSessionId = getOrCreateSessionId();
-            
+
             loginScreen.style.display = 'none';
             chatScreen.style.display = 'flex';
             userDisplay.innerText = currentNickname;
@@ -808,7 +806,7 @@
             let newNick = prompt('הכנס כינוי חדש:', currentNickname);
             if (newNick && newNick.trim() !== '') {
                 currentNickname = newNick.trim();
-                sessionStorage.setItem('chat_nickname', currentNickname);
+                localStorage.setItem('chat_nickname', currentNickname);
                 userDisplay.innerText = currentNickname;
                 socket.emit('join', { nickname: currentNickname, sessionId: currentSessionId });
                 alert('הכינוי עודכן בהצלחה!');
@@ -855,9 +853,9 @@
                     return;
                 }
 
-                socket.emit('chat-message', { 
-                    nickname: currentNickname, 
-                    text: text, 
+                socket.emit('chat-message', {
+                    nickname: currentNickname,
+                    text: text,
                     type: 'text',
                     replyTo: currentReplyingTo ? { id: currentReplyingTo.id, nickname: currentReplyingTo.nickname, text: currentReplyingTo.text } : null
                 });
@@ -913,7 +911,6 @@
             }
         }
 
-        // --- ניהול הקלטת קול ---
         async function startAudioRecording() {
             try {
                 const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -924,20 +921,20 @@
                 mediaRecorder.onstop = () => {
                     recordedAudioBlob = new Blob(audioChunks, { type: 'audio/webm' });
                     const audioUrl = URL.createObjectURL(recordedAudioBlob);
-                    
+
                     document.getElementById('recording-indicator-wrap').style.display = 'none';
                     document.getElementById('stop-recording-btn').style.display = 'none';
                     document.getElementById('preview-audio-wrap').style.display = 'flex';
                     document.getElementById('audio-preview-element').src = audioUrl;
                     document.getElementById('send-recorded-audio-btn').style.display = 'inline-block';
-                    
+
                     stream.getTracks().forEach(track => track.stop());
                 };
 
                 mediaRecorder.start();
                 recordingSeconds = 0;
                 document.getElementById('recording-timer').innerText = "00:00";
-                
+
                 recordingBar.style.display = 'flex';
                 document.getElementById('recording-indicator-wrap').style.display = 'flex';
                 document.getElementById('stop-recording-btn').style.display = 'inline-block';
@@ -1021,7 +1018,7 @@
         });
 
         // --- דיווחים ---
-        function openReportModal() {
+        function openReportModal(preselectedSessionId = null, preselectedNickname = '') {
             const select = document.getElementById('report-target-select');
             select.innerHTML = '';
             globalUsers.forEach(u => {
@@ -1037,6 +1034,13 @@
             if (!select.options.length) {
                 alert('אין משתמשים אחרים לדיווח כרגע.');
                 return;
+            }
+            if (preselectedSessionId) {
+                select.value = preselectedSessionId;
+                if (!select.value && preselectedNickname) {
+                    const found = Array.from(select.options).find(o => o.dataset.nickname === preselectedNickname);
+                    if (found) select.value = found.value;
+                }
             }
             document.getElementById('report-reason-input').value = '';
             document.getElementById('report-modal').style.display = 'flex';
@@ -1288,8 +1292,7 @@
         socket.on('banned', (payload) => {
             const isObj = payload && typeof payload === 'object';
             const reason = isObj ? payload.reason : payload;
-            const expiresAt = isObj && payload.expiresAt ? new Date(payload.expiresAt).toLocaleTimeString('he-IL') : '';
-            alert('הושתה עליך חסימה ממערכת הצ\'אט: ' + (reason || 'אין כניסה.') + (expiresAt ? ` עד ${expiresAt}.` : ''));
+            alert(reason || 'משתמש נחסם על ידי הבעלים');
             sessionStorage.clear();
             window.location.reload();
         });
@@ -1499,13 +1502,13 @@
 
                 if (activeBannedNicknames.length) {
                     const banTitle = document.createElement('div');
-                    banTitle.innerHTML = '<br><strong style="color:#e65100; font-size:13px;">⏳ כינויים חסומים זמנית:</strong>';
+                    banTitle.innerHTML = '<br><strong style="color:#e65100; font-size:13px;">⏳ חסומים זמנית:</strong>';
                     sidebarContent.appendChild(banTitle);
                     activeBannedNicknames.forEach(b => {
-                        const until = new Date(b.expiresAt).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' });
+                        const until = new Date(b.expiresAt).toLocaleTimeString('he-IL', { timeZone: 'Asia/Jerusalem', hour: '2-digit', minute: '2-digit' });
                         const item = document.createElement('div');
                         item.className = 'user-mgmt-item';
-                        item.innerHTML = `<span><strong>${b.nickname}</strong><br><small>עד ${until}</small></span><button style="background:#4caf50;color:white;border:none;padding:3px 6px;border-radius:3px;cursor:pointer;" onclick="unbanNickname('${b.nickname}')">שחרר</button>`;
+                        item.innerHTML = `<span><strong>${b.nickname}</strong><br><small>עד ${until}</small></span><button style="background:#4caf50;color:white;border:none;padding:3px 6px;border-radius:3px;cursor:pointer;" onclick="unbanUser('${b.key}','${b.sessionId || ''}')">שחרר</button>`;
                         sidebarContent.appendChild(item);
                     });
                 }
@@ -1529,6 +1532,7 @@
                             <button style="background:${imgBtnColor};color:white;border:none;padding:3px 5px;border-radius:3px;cursor:pointer;font-size:10px;" onclick="toggleImagePermissionConfirm('${userSessId}', '${user.nickname}', ${user.canSendImages})">${imgPermText}</button>
                             ${!isMe ? `
                                 <button style="background:#0084ff;color:white;border:none;padding:3px 5px;border-radius:3px;cursor:pointer;" onclick="createPrivateChatWithUser('${user.nickname}', '${user.id}', '${userSessId}')">צ'אט</button>
+                                <button style="background:#ff9800;color:white;border:none;padding:3px 5px;border-radius:3px;cursor:pointer;" onclick="openReportModal('${userSessId}', '${user.nickname}')">🚨 דווח</button>
                                 <button style="background:#e53935;color:white;border:none;padding:3px 5px;border-radius:3px;cursor:pointer;" onclick="openBanModal('${userSessId}', '${user.nickname}')">חסום</button>
                             ` : ''}
                         </div>
@@ -1568,7 +1572,12 @@
                     let statusHtml = user.online ? `<span class="online-status">מחובר כעת</span>` : `<span class="offline-status">נראה לאחרונה: ${formatLastSeen(user.lastSeen)}</span>`;
                     item.innerHTML = `
                         <span style="flex:1;"><strong>${user.nickname}</strong> ${isMe ? '<small style="color:#0084ff;">(אתה)</small>' : ''}<br>${statusHtml}</span>
-                        ${!isMe ? `<button style="background:#0084ff;color:white;border:none;padding:4px 8px;border-radius:3px;cursor:pointer;font-weight:bold;" onclick="createPrivateChatWithUser('${user.nickname}', '${user.id}', '${userSessId}')">💬 צ'אט</button>` : ''}
+                        ${!isMe ? `
+                            <div style="display:flex; gap:3px;">
+                                <button style="background:#0084ff;color:white;border:none;padding:4px 8px;border-radius:3px;cursor:pointer;font-weight:bold;" onclick="createPrivateChatWithUser('${user.nickname}', '${user.id}', '${userSessId}')">💬 צ'אט</button>
+                                <button style="background:#ff9800;color:white;border:none;padding:4px 7px;border-radius:3px;cursor:pointer;font-weight:bold;" onclick="openReportModal('${userSessId}', '${user.nickname}')">🚨 דווח</button>
+                            </div>
+                        ` : ''}
                     `;
                     sidebarContent.appendChild(item);
                 });
@@ -1640,10 +1649,13 @@
             });
             closeBanModal();
         }
-        function unbanNickname(nickname) { socket.emit('unban-nickname', nickname); }
+        function unbanUser(key, sessionId = '') {
+            socket.emit('unban-user', { key, sessionId });
+        }
 
         function leaveChat() {
             if (confirm('לעזוב את הקבוצה?')) {
+                localStorage.removeItem('chat_nickname');
                 sessionStorage.clear();
                 window.location.reload();
             }
