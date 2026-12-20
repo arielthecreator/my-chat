@@ -751,12 +751,12 @@
         const recordingBar = document.getElementById('recording-bar');
 
         function getOrCreateSessionId() {
-            let tabId = sessionStorage.getItem('chat_tab_session_id');
-            if (!tabId) {
-                tabId = 'tab_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8);
-                sessionStorage.setItem('chat_tab_session_id', tabId);
+            let deviceId = localStorage.getItem('chat_device_id');
+            if (!deviceId) {
+                deviceId = 'dev_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8);
+                localStorage.setItem('chat_device_id', deviceId);
             }
-            return tabId;
+            return deviceId;
         }
 
         let currentNickname = localStorage.getItem('chat_nickname') || '';
@@ -1003,6 +1003,7 @@
 
         socket.on('session-confirmed', (info) => {
             currentSessionId = info.sessionId;
+            localStorage.setItem('chat_device_id', currentSessionId);
             isUserAdmin = Boolean(info.isAdmin);
         });
 
