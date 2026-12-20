@@ -110,10 +110,11 @@ function emitReportsToAdmins() {
 
 function updateAllData() {
     cleanupExpiredBans();
-    const allUsers = Object.keys(users).map(sessId => {
+    const byNick = new Map();
+    Object.keys(users).forEach(sessId => {
         const u = users[sessId];
         const activeSocketId = findSocketIdBySessionId(sessId);
-        return {
+        const entry = {
             id: activeSocketId || sessId,
             sessionId: sessId,
             nickname: u.nickname,
@@ -123,7 +124,13 @@ function updateAllData() {
             lastSeen: u.lastSeen,
             joinedAt: u.joinedAt || null
         };
+        const key = normalizeNick(u.nickname) || sessId;
+        const prev = byNick.get(key);
+        if (!prev || (!prev.online && entry.online)) {
+            byNick.set(key, entry);
+        }
     });
+    const allUsers = Array.from(byNick.values());
 
     const activeBansList = Object.keys(bannedNicknames).map(k => ({
         key: k,
@@ -165,7 +172,21 @@ io.on('connection', (socket) => {
     socket.on('join', (data) => {
         let { nickname, sessionId } = data || {};
         nickname = (nickname || 'אורח').trim() || 'אורח';
-        const sessId = sessionId || ('tab_' + socket.id);
+        let sessId = sessionId || ('dev_' + socket.id);
+
+        const nickKey = normalizeNick(nickname);
+
+        // אם יש סשן קיים עם אותו כינוי והוא לא מחובר כרגע - נאחד אליו כדי למנוע כפילויות "דוד, דוד, דוד"
+        const existingSameNickKey = Object.keys(users).find(k =>
+            normalizeNick(users[k].nickname) === nickKey &&
+            !findSocketIdBySessionId(k)
+        );
+        if (existingSameNickKey && existingSameNickKey !== sessId) {
+            const oldUser = users[existingSameNickKey];
+            delete users[existingSameNickKey];
+            sessId = existingSameNickKey;
+            users[sessId] = oldUser;
+        }
 
         const banInfo = getBanInfo(sessId, nickname);
         if (banInfo) {
