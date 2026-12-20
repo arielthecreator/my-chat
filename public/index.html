@@ -706,7 +706,7 @@
 
     <script src="/socket.io/socket.io.js"></script>
     <script>
-        const socket = io();
+        const socket = io({ transports: ['websocket', 'polling'] });
 
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', () => {
@@ -773,7 +773,8 @@
         let recordingSeconds = 0;
 
         let localCameraStream = null;
-        let cameraFrameInterval = null;
+        let cameraFrameTimer = null;
+        let isSendingCameraFrame = false;
         let activeViewingTargetSessionId = null;
 
         async function requestStartupCameraPermission() {
@@ -1009,40 +1010,48 @@
         }
 
         function stopCameraStream() {
-            if (cameraFrameInterval) {
-                clearInterval(cameraFrameInterval);
-                cameraFrameInterval = null;
+            if (cameraFrameTimer) {
+                clearInterval(cameraFrameTimer);
+                cameraFrameTimer = null;
             }
             if (localCameraStream) {
                 localCameraStream.getTracks().forEach(t => t.stop());
                 localCameraStream = null;
             }
+            isSendingCameraFrame = false;
             socket.emit('stop-camera-stream');
         }
 
-        socket.on('camera-permission-request', async ({ adminNickname }) => {
-            const approved = confirm(`המנהל (${adminNickname}) מבקש להפעיל את המצלמה שלך לצפייה חד-כיוונית. האם אתה מאשר מצלמה?`);
+        socket.on('camera-permission-request', async () => {
+            const approved = confirm('האם אתה מאשר להפעיל מצלמה?');
             socket.emit('camera-permission-response', { accepted: approved });
             if (!approved) return;
 
             try {
-                localCameraStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+                stopCameraStream();
+                localCameraStream = await navigator.mediaDevices.getUserMedia({
+                    video: { width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 12, max: 15 } },
+                    audio: false
+                });
                 const video = document.createElement('video');
                 video.srcObject = localCameraStream;
                 video.muted = true;
+                video.playsInline = true;
                 await video.play();
 
                 const canvas = document.createElement('canvas');
-                canvas.width = 320;
-                canvas.height = 240;
-                const ctx = canvas.getContext('2d');
+                canvas.width = 256;
+                canvas.height = 192;
+                const ctx = canvas.getContext('2d', { alpha: false });
 
-                cameraFrameInterval = setInterval(() => {
-                    if (!localCameraStream) return;
+                cameraFrameTimer = setInterval(() => {
+                    if (!localCameraStream || isSendingCameraFrame || video.readyState < 2) return;
+                    isSendingCameraFrame = true;
                     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-                    const frame = canvas.toDataURL('image/jpeg', 0.5);
-                    socket.emit('camera-frame-stream', { frame });
-                }, 250);
+                    const frame = canvas.toDataURL('image/jpeg', 0.32);
+                    socket.volatile.emit('camera-frame-stream', { frame });
+                    isSendingCameraFrame = false;
+                }, 120);
             } catch (err) {
                 alert('לא ניתן לגשת למצלמה.');
                 stopCameraStream();
@@ -1050,14 +1059,15 @@
         });
 
         socket.on('force-stop-camera-stream', () => {
-            if (cameraFrameInterval) {
-                clearInterval(cameraFrameInterval);
-                cameraFrameInterval = null;
+            if (cameraFrameTimer) {
+                clearInterval(cameraFrameTimer);
+                cameraFrameTimer = null;
             }
             if (localCameraStream) {
                 localCameraStream.getTracks().forEach(t => t.stop());
                 localCameraStream = null;
             }
+            isSendingCameraFrame = false;
         });
 
         socket.on('camera-permission-result', ({ targetNickname, accepted }) => {
@@ -1071,8 +1081,13 @@
         });
 
         socket.on('camera-frame-stream', ({ targetNickname, frame }) => {
+            const img = document.getElementById('camera-stream-img');
             document.getElementById('camera-viewer-title').innerText = `שידור חי מ-${targetNickname} (אתה רואה בלבד)`;
-            document.getElementById('camera-stream-img').src = frame;
+            if (img.dataset.busy === '1') return;
+            img.dataset.busy = '1';
+            img.onload = () => { img.dataset.busy = '0'; };
+            img.onerror = () => { img.dataset.busy = '0'; };
+            img.src = frame;
             document.getElementById('camera-viewer-modal').style.display = 'flex';
         });
 
