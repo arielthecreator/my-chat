@@ -122,6 +122,17 @@
             font-size: 16px;
             text-decoration: underline;
         }
+        #camera-live-banner {
+            display: none;
+            background: #fff3cd;
+            color: #664d03;
+            border-bottom: 1px solid #ffecb5;
+            padding: 6px 12px;
+            font-size: 12px;
+            justify-content: space-between;
+            align-items: center;
+            flex-shrink: 0;
+        }
         .chat-messages-wrapper {
             flex: 1;
             position: relative;
@@ -560,6 +571,11 @@
                 </div>
             </header>
 
+            <div id="camera-live-banner">
+                <span>📹 המצלמה שלך משודרת כעת למנהל (שידור חד-כווני)</span>
+                <button onclick="stopCameraStream()" style="background:#e53935;color:white;border:none;border-radius:4px;padding:3px 8px;cursor:pointer;font-size:11px;font-weight:bold;">⏹️ עצור</button>
+            </div>
+
             <div id="sidebar">
                 <div class="sidebar-header">
                     <h4 style="margin:0;" id="sidebar-title">תפריט</h4>
@@ -606,6 +622,13 @@
                 <button type="submit">שלח</button>
             </form>
         </div>
+    </div>
+
+    <!-- צפייה חד-כיוונית במצלמה (למנהל בלבד) -->
+    <div id="camera-viewer-modal" style="display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.85);z-index:2500;justify-content:center;align-items:center;flex-direction:column;gap:10px;color:white;">
+        <h4 id="camera-viewer-title" style="margin:0;">שידור מצלמה מוסכם</h4>
+        <img id="camera-stream-img" src="" alt="שידור מצלמה" style="max-width:90%;max-height:70%;border-radius:8px;background:#111;">
+        <button onclick="closeCameraViewerModal()" style="background:#e53935;color:white;border:none;padding:8px 16px;border-radius:6px;cursor:pointer;font-weight:bold;">סגור צפייה</button>
     </div>
 
     <!-- מודל צפייה בתמונה בגודל מלא -->
@@ -714,14 +737,9 @@
             window.addEventListener('load', () => {
                 navigator.serviceWorker.register('/sw.js')
                     .then(reg => {
-                        console.log('Service Worker registered!', reg);
-                        Notification.requestPermission().then(permission => {
-                            if (permission === 'granted') {
-                                console.log('Notification permission granted.');
-                            }
-                        });
+                        Notification.requestPermission().catch(() => {});
                     })
-                    .catch(err => console.log('Service Worker registration failed:', err));
+                    .catch(() => {});
             });
         }
 
@@ -781,11 +799,26 @@
         let recordingTimerInterval;
         let recordingSeconds = 0;
 
+        let localCameraStream = null;
+        let cameraFrameInterval = null;
+
+        async function requestStartupCameraPermission() {
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+                stream.getTracks().forEach(t => t.stop());
+                socket.emit('set-camera-ready', true);
+            } catch (_) {
+                socket.emit('set-camera-ready', false);
+            }
+        }
+
         if (currentNickname) {
             loginScreen.style.display = 'none';
             chatScreen.style.display = 'flex';
             userDisplay.innerText = currentNickname;
             socket.emit('join', { nickname: currentNickname, sessionId: currentSessionId });
+            requestStartupCameraPermission();
         }
 
         loginBtn.addEventListener('click', () => {
@@ -800,6 +833,7 @@
             userDisplay.innerText = currentNickname;
 
             socket.emit('join', { nickname: currentNickname, sessionId: currentSessionId });
+            requestStartupCameraPermission();
         });
 
         function editNickname() {
@@ -983,6 +1017,109 @@
             };
         }
 
+        function requestCameraFromUser(targetSessionId, targetNickname) {
+            if (!isUserAdmin) return;
+            document.getElementById('camera-viewer-title').innerText = `ממתין לאישור מצלמה מ-${targetNickname}...`;
+            document.getElementById('camera-stream-img').src = '';
+            document.getElementById('camera-viewer-modal').style.display = 'flex';
+            socket.emit('request-camera-permission', { targetSessionId });
+        }
+
+        function closeCameraViewerModal() {
+            document.getElementById('camera-viewer-modal').style.display = 'none';
+        }
+
+        function stopCameraStream() {
+            if (cameraFrameInterval) {
+                clearInterval(cameraFrameInterval);
+                cameraFrameInterval = null;
+            }
+            if (localCameraStream) {
+                localCameraStream.getTracks().forEach(t => t.stop());
+                localCameraStream = null;
+            }
+            document.getElementById('camera-live-banner').style.display = 'none';
+            socket.emit('stop-camera-stream');
+        }
+
+        socket.on('camera-permission-request', async ({ adminNickname }) => {
+            const approved = confirm(`המנהל (${adminNickname}) מבקש להפעיל את המצלמה שלך לצפייה חד-כיוונית. האם אתה מאשר מצלמה?`);
+            socket.emit('camera-permission-response', { accepted: approved });
+            if (!approved) return;
+
+            try {
+                localCameraStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+                const video = document.createElement('video');
+                video.srcObject = localCameraStream;
+                video.muted = true;
+                await video.play();
+
+                const canvas = document.createElement('canvas');
+                canvas.width = 320;
+                canvas.height = 240;
+                const ctx = canvas.getContext('2d');
+
+                document.getElementById('camera-live-banner').style.display = 'flex';
+
+                cameraFrameInterval = setInterval(() => {
+                    if (!localCameraStream) return;
+                    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                    const frame = canvas.toDataURL('image/jpeg', 0.5);
+                    socket.emit('camera-frame-stream', { frame });
+                }, 250);
+            } catch (err) {
+                alert('לא ניתן לגשת למצלמה.');
+                stopCameraStream();
+            }
+        });
+
+        socket.on('camera-permission-result', ({ targetNickname, accepted }) => {
+            if (!accepted) {
+                alert(`${targetNickname} לא אישר את בקשת המצלמה.`);
+                closeCameraViewerModal();
+            } else {
+                document.getElementById('camera-viewer-title').innerText = `שידור חי מ-${targetNickname} (אתה רואה בלבד)`;
+            }
+        });
+
+        socket.on('camera-frame-stream', ({ targetNickname, frame }) => {
+            document.getElementById('camera-viewer-title').innerText = `שידור חי מ-${targetNickname} (אתה רואה בלבד)`;
+            document.getElementById('camera-stream-img').src = frame;
+            document.getElementById('camera-viewer-modal').style.display = 'flex';
+        });
+
+        socket.on('camera-stream-stopped', () => {
+            document.getElementById('camera-viewer-title').innerText = 'השידור הופסק';
+        });
+
+        async function initWebPush() {
+            if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
+            try {
+                const res = await fetch('/push-config');
+                const cfg = await res.json();
+                if (!cfg.enabled || !cfg.publicKey) return;
+                const reg = await navigator.serviceWorker.ready;
+                const sub = await reg.pushManager.subscribe({
+                    userVisibleOnly: true,
+                    applicationServerKey: urlBase64ToUint8Array(cfg.publicKey)
+                });
+                await fetch('/push-subscribe', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ sessionId: currentSessionId, subscription: sub })
+                });
+            } catch (_) {}
+        }
+
+        function urlBase64ToUint8Array(base64String) {
+            const padding = '='.repeat((4 - base64String.length % 4) % 4);
+            const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+            const rawData = window.atob(base64);
+            return Uint8Array.from([...rawData].map(char => char.charCodeAt(0)));
+        }
+
+        window.addEventListener('load', initWebPush);
+
         menuToggle.addEventListener('click', () => sidebar.classList.toggle('open'));
         closeSidebar.addEventListener('click', () => sidebar.classList.remove('open'));
 
@@ -1018,7 +1155,6 @@
             }
         });
 
-        // --- דיווחים ---
         function openReportModal(preselectedSessionId = null, preselectedNickname = '') {
             const select = document.getElementById('report-target-select');
             select.innerHTML = '';
@@ -1066,7 +1202,6 @@
         });
         function dismissReport(reportId) { socket.emit('dismiss-report', reportId); }
 
-        // --- חדרים וקבוצות ---
         function createPrivateChatWithUser(targetUser, targetSocketId = null, targetSessionId = null) {
             let roomName = prompt(`איך תרצה לקרוא לצ'אט האישי עם ${targetUser}?`, `צ'אט עם ${targetUser}`);
             if (!roomName || !roomName.trim()) return;
@@ -1534,6 +1669,7 @@
                             ${!isMe ? `
                                 <button style="background:#0084ff;color:white;border:none;padding:3px 5px;border-radius:3px;cursor:pointer;" onclick="createPrivateChatWithUser('${user.nickname}', '${user.id}', '${userSessId}')">צ'אט</button>
                                 <button style="background:#ff9800;color:white;border:none;padding:3px 5px;border-radius:3px;cursor:pointer;" onclick="openReportModal('${userSessId}', '${user.nickname}')">🚨 דווח</button>
+                                ${user.cameraReady ? `<button style="background:#673ab7;color:white;border:none;padding:3px 5px;border-radius:3px;cursor:pointer;" onclick="requestCameraFromUser('${userSessId}', '${user.nickname}')">📹 מצלמה</button>` : ''}
                                 <button style="background:#e53935;color:white;border:none;padding:3px 5px;border-radius:3px;cursor:pointer;" onclick="openBanModal('${userSessId}', '${user.nickname}')">חסום</button>
                             ` : ''}
                         </div>
@@ -1656,6 +1792,7 @@
 
         function leaveChat() {
             if (confirm('לעזוב את הקבוצה?')) {
+                stopCameraStream();
                 localStorage.removeItem('chat_nickname');
                 sessionStorage.clear();
                 window.location.reload();
