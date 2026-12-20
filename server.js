@@ -19,6 +19,14 @@ function normalizeNick(nick) {
     return (nick || '').trim().toLowerCase();
 }
 
+function formatBanTime(expiresAt) {
+    return new Date(expiresAt).toLocaleTimeString('he-IL', {
+        timeZone: 'Asia/Jerusalem',
+        hour: '2-digit',
+        minute: '2-digit'
+    });
+}
+
 function loadPersistedUsers() {
     try {
         if (fs.existsSync(DATA_FILE)) {
@@ -46,18 +54,15 @@ function savePersistedUsers(usersObj) {
     }
 }
 
-let users = loadPersistedUsers(); // מפתח: sessionId (סשן/כרטיסייה ייחודית - מונע התחזות בין שני "דוד")
+let users = loadPersistedUsers();
 let socketToSession = {};
 let messages = { 'public': [] };
 let privateRooms = {};
-let reports = []; // { id, reporterNick, targetSessionId, targetNickname, reason, time, status }
+let reports = [];
 
-// חסימות זמניות:
-// bannedSessions: sessionId -> expiresAt
-// bannedNicknames: normalizedNickname -> { expiresAt, nickname }
-let bannedSessions = {};
-let bannedNicknames = {};
-
+// חסימות זמניות: סשן/מכשיר + כינוי + קישור ביניהם לשחרור מלא
+let bannedSessions = {};   // sessionId -> expiresAt
+let bannedNicknames = {};  // normalizedNick -> { key, nickname, sessionId, expiresAt }
 let currentAdminSessionId = null;
 
 function cleanupExpiredBans() {
@@ -120,14 +125,18 @@ function updateAllData() {
         };
     });
 
+    const activeBansList = Object.keys(bannedNicknames).map(k => ({
+        key: k,
+        nickname: bannedNicknames[k].nickname,
+        sessionId: bannedNicknames[k].sessionId || null,
+        expiresAt: bannedNicknames[k].expiresAt
+    }));
+
     io.emit('update-data', {
         allUsers,
         privateRooms,
         activeBans: {
-            nicknames: Object.keys(bannedNicknames).map(k => ({
-                nickname: bannedNicknames[k].nickname,
-                expiresAt: bannedNicknames[k].expiresAt
-            }))
+            nicknames: activeBansList
         }
     });
 }
@@ -154,17 +163,15 @@ function checkAllReadStatus(roomId, message) {
 
 io.on('connection', (socket) => {
     socket.on('join', (data) => {
-        let { nickname, isAdmin, sessionId } = data || {};
+        let { nickname, sessionId } = data || {};
         nickname = (nickname || 'אורח').trim() || 'אורח';
-        // מזהה סשן ייחודי לכרטיסייה/חיבור (ללא מיזוג לפי שם כדי למנוע התחזות)
         const sessId = sessionId || ('tab_' + socket.id);
 
         const banInfo = getBanInfo(sessId, nickname);
         if (banInfo) {
+            const timeStr = formatBanTime(banInfo.expiresAt);
             socket.emit('banned', {
-                reason: banInfo.reasonType === 'nickname'
-                    ? `הכינוי "${nickname}" חסום זמנית.`
-                    : 'הושתה עליך חסימה זמנית.',
+                reason: `משתמש נחסם על ידי הבעלים עד שעה ${timeStr}`,
                 expiresAt: banInfo.expiresAt
             });
             socket.disconnect();
@@ -173,7 +180,6 @@ io.on('connection', (socket) => {
 
         socketToSession[socket.id] = sessId;
 
-        // הרשאת מנהל מאומתת רק דרך verify-admin (לא דרך דגל מהלקוח)
         const existingUser = users[sessId];
         const keepAdmin = Boolean(existingUser && existingUser.isAdmin && currentAdminSessionId === sessId);
 
@@ -283,26 +289,27 @@ io.on('connection', (socket) => {
         const expiresAt = Date.now() + duration;
         const targetSessId = (targetId && users[targetId]) ? targetId : (socketToSession[targetId] || targetId);
         const resolvedNick = (targetSessId && users[targetSessId] && users[targetSessId].nickname) || targetNickname || '';
+        const nickKey = normalizeNick(resolvedNick);
 
         if (targetSessId) bannedSessions[targetSessId] = expiresAt;
-        if (resolvedNick) {
-            bannedNicknames[normalizeNick(resolvedNick)] = {
+        if (nickKey) {
+            bannedNicknames[nickKey] = {
+                key: nickKey,
                 nickname: resolvedNick,
+                sessionId: targetSessId || null,
                 expiresAt
             };
         }
 
-        // ניתוק כל החיבורים הפעילים של המשתמש או של הכינוי שנחסם
+        const banMsg = `משתמש נחסם על ידי הבעלים עד שעה ${formatBanTime(expiresAt)}`;
+
         for (let sId in socketToSession) {
             const sSess = socketToSession[sId];
             const sNick = users[sSess] ? users[sSess].nickname : '';
-            if (sSess === targetSessId || (resolvedNick && normalizeNick(sNick) === normalizeNick(resolvedNick))) {
+            if ((targetSessId && sSess === targetSessId) || (nickKey && normalizeNick(sNick) === nickKey)) {
                 const sock = io.sockets.sockets.get(sId);
                 if (sock) {
-                    sock.emit('banned', {
-                        reason: `הושתה עליך חסימה זמנית (כולל הכינוי "${resolvedNick}").`,
-                        expiresAt
-                    });
+                    sock.emit('banned', { reason: banMsg, expiresAt });
                     sock.disconnect();
                 }
             }
@@ -317,6 +324,25 @@ io.on('connection', (socket) => {
             const rep = reports.find(r => r.id === reportId);
             if (rep) rep.status = 'dismissed';
             emitReportsToAdmins();
+        }
+
+        updateAllData();
+    });
+
+    socket.on('unban-user', (payload) => {
+        const sessId = socketToSession[socket.id];
+        if (!sessId || !users[sessId] || !users[sessId].isAdmin) return;
+
+        const key = typeof payload === 'string' ? normalizeNick(payload) : normalizeNick(payload && (payload.key || payload.nickname));
+        const targetSessId = (payload && typeof payload === 'object' && payload.sessionId)
+            ? payload.sessionId
+            : (key && bannedNicknames[key] ? bannedNicknames[key].sessionId : null);
+
+        if (key && bannedNicknames[key]) {
+            delete bannedNicknames[key];
+        }
+        if (targetSessId && bannedSessions[targetSessId]) {
+            delete bannedSessions[targetSessId];
         }
 
         updateAllData();
