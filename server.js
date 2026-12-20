@@ -10,10 +10,26 @@ const io = new Server(server, {
     maxHttpBufferSize: 15 * 1024 * 1024
 });
 
+app.use(express.json());
 app.use(express.static('public'));
 
 const DATA_FILE = path.join(__dirname, 'chat-users.json');
+const PUSH_FILE = path.join(__dirname, 'push-subscriptions.json');
 const ADMIN_PASSWORD = "2311";
+
+let webpush = null;
+try {
+    webpush = require('web-push');
+    if (process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
+        webpush.setVapidDetails(
+            process.env.VAPID_SUBJECT || 'mailto:admin@example.com',
+            process.env.VAPID_PUBLIC_KEY,
+            process.env.VAPID_PRIVATE_KEY
+        );
+    }
+} catch (_) {
+    webpush = null;
+}
 
 function normalizeNick(nick) {
     return (nick || '').trim().toLowerCase();
@@ -54,16 +70,71 @@ function savePersistedUsers(usersObj) {
     }
 }
 
+function loadPushSubscriptions() {
+    try {
+        if (fs.existsSync(PUSH_FILE)) {
+            const parsed = JSON.parse(fs.readFileSync(PUSH_FILE, 'utf8'));
+            return parsed && typeof parsed === 'object' ? parsed : {};
+        }
+    } catch (err) {
+        console.error('שגיאה בטעינת מנויי התראות:', err);
+    }
+    return {};
+}
+
+function savePushSubscriptions(subs) {
+    try {
+        fs.writeFileSync(PUSH_FILE, JSON.stringify(subs, null, 2), 'utf8');
+    } catch (err) {
+        console.error('שגיאה בשמירת מנויי התראות:', err);
+    }
+}
+
 let users = loadPersistedUsers();
+let pushSubscriptions = loadPushSubscriptions();
 let socketToSession = {};
 let messages = { 'public': [] };
 let privateRooms = {};
 let reports = [];
 
-// חסימות זמניות: סשן/מכשיר + כינוי + קישור ביניהם לשחרור מלא
-let bannedSessions = {};   // sessionId -> expiresAt
-let bannedNicknames = {};  // normalizedNick -> { key, nickname, sessionId, expiresAt }
-let currentAdminSessionId = null;
+let bannedSessions = {};
+let bannedNicknames = {};
+
+let currentAdminSessionId = Object.keys(users).find(sId => users[sId] && users[sId].isAdmin) || null;
+
+app.get('/push-config', (req, res) => {
+    res.json({
+        enabled: Boolean(webpush && process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY),
+        publicKey: process.env.VAPID_PUBLIC_KEY || null
+    });
+});
+
+app.post('/push-subscribe', (req, res) => {
+    const { sessionId, subscription } = req.body || {};
+    if (!sessionId || !subscription || !subscription.endpoint) {
+        return res.status(400).json({ ok: false });
+    }
+    pushSubscriptions[sessionId] = subscription;
+    savePushSubscriptions(pushSubscriptions);
+    res.json({ ok: true });
+});
+
+async function sendOfflinePushNotifications(senderSessionId, title, body, roomId) {
+    if (!webpush || !process.env.VAPID_PUBLIC_KEY || !process.env.VAPID_PRIVATE_KEY) return;
+    const payload = JSON.stringify({ title, body, roomId });
+    for (const sessId of Object.keys(pushSubscriptions)) {
+        if (sessId === senderSessionId) continue;
+        if (findSocketIdBySessionId(sessId)) continue;
+        try {
+            await webpush.sendNotification(pushSubscriptions[sessId], payload);
+        } catch (err) {
+            if (err && (err.statusCode === 404 || err.statusCode === 410)) {
+                delete pushSubscriptions[sessId];
+                savePushSubscriptions(pushSubscriptions);
+            }
+        }
+    }
+}
 
 function cleanupExpiredBans() {
     const now = Date.now();
@@ -120,6 +191,7 @@ function updateAllData() {
             nickname: u.nickname,
             isAdmin: Boolean(u.isAdmin),
             canSendImages: Boolean(u.canSendImages),
+            cameraReady: Boolean(u.cameraReady),
             online: Boolean(activeSocketId) && Boolean(u.online),
             lastSeen: u.lastSeen,
             joinedAt: u.joinedAt || null
@@ -176,7 +248,6 @@ io.on('connection', (socket) => {
 
         const nickKey = normalizeNick(nickname);
 
-        // אם יש סשן קיים עם אותו כינוי והוא לא מחובר כרגע - נאחד אליו כדי למנוע כפילויות "דוד, דוד, דוד"
         const existingSameNickKey = Object.keys(users).find(k =>
             normalizeNick(users[k].nickname) === nickKey &&
             !findSocketIdBySessionId(k)
@@ -184,6 +255,9 @@ io.on('connection', (socket) => {
         if (existingSameNickKey && existingSameNickKey !== sessId) {
             const oldUser = users[existingSameNickKey];
             delete users[existingSameNickKey];
+            if (currentAdminSessionId === existingSameNickKey) {
+                currentAdminSessionId = sessId;
+            }
             sessId = existingSameNickKey;
             users[sessId] = oldUser;
         }
@@ -202,14 +276,19 @@ io.on('connection', (socket) => {
         socketToSession[socket.id] = sessId;
 
         const existingUser = users[sessId];
-        const keepAdmin = Boolean(existingUser && existingUser.isAdmin && currentAdminSessionId === sessId);
+        const keepAdmin = Boolean(
+            (existingUser && existingUser.isAdmin) ||
+            (currentAdminSessionId && currentAdminSessionId === sessId)
+        );
+        if (keepAdmin) currentAdminSessionId = sessId;
 
         users[sessId] = {
             id: socket.id,
             sessionId: sessId,
             nickname,
             isAdmin: keepAdmin,
-            canSendImages: existingUser ? Boolean(existingUser.canSendImages || keepAdmin) : false,
+            canSendImages: existingUser ? Boolean(existingUser.canSendImages || keepAdmin) : keepAdmin,
+            cameraReady: existingUser ? Boolean(existingUser.cameraReady) : false,
             online: true,
             lastSeen: 'עכשיו',
             joinedAt: existingUser && existingUser.joinedAt ? existingUser.joinedAt : Date.now()
@@ -246,6 +325,9 @@ io.on('connection', (socket) => {
                     return;
                 }
             }
+            Object.keys(users).forEach(k => {
+                if (k !== sessId) users[k].isAdmin = false;
+            });
             currentAdminSessionId = sessId;
             users[sessId].isAdmin = true;
             users[sessId].canSendImages = true;
@@ -255,6 +337,63 @@ io.on('connection', (socket) => {
             updateAllData();
         } else {
             socket.emit('admin-success', false);
+        }
+    });
+
+    socket.on('set-camera-ready', (ready) => {
+        const sessId = socketToSession[socket.id];
+        if (!sessId || !users[sessId]) return;
+        users[sessId].cameraReady = Boolean(ready);
+        savePersistedUsers(users);
+        updateAllData();
+    });
+
+    socket.on('request-camera-permission', (data) => {
+        const adminSessId = socketToSession[socket.id];
+        if (!adminSessId || !users[adminSessId] || !users[adminSessId].isAdmin) return;
+        const targetSessId = data && data.targetSessionId;
+        const targetSockId = targetSessId ? findSocketIdBySessionId(targetSessId) : null;
+        if (!targetSockId) {
+            socket.emit('error-msg', 'המשתמש אינו מחובר כרגע.');
+            return;
+        }
+        io.to(targetSockId).emit('camera-permission-request', {
+            adminSessionId: adminSessId,
+            adminNickname: users[adminSessId].nickname
+        });
+    });
+
+    socket.on('camera-permission-response', (data) => {
+        const targetSessId = socketToSession[socket.id];
+        const targetUser = targetSessId ? users[targetSessId] : null;
+        const adminSockId = currentAdminSessionId ? findSocketIdBySessionId(currentAdminSessionId) : null;
+        if (adminSockId) {
+            io.to(adminSockId).emit('camera-permission-result', {
+                targetSessionId: targetSessId,
+                targetNickname: targetUser ? targetUser.nickname : 'משתמש',
+                accepted: Boolean(data && data.accepted)
+            });
+        }
+    });
+
+    socket.on('camera-frame-stream', (data) => {
+        const targetSessId = socketToSession[socket.id];
+        const targetUser = targetSessId ? users[targetSessId] : null;
+        const adminSockId = currentAdminSessionId ? findSocketIdBySessionId(currentAdminSessionId) : null;
+        if (adminSockId && data && data.frame) {
+            io.to(adminSockId).emit('camera-frame-stream', {
+                targetSessionId: targetSessId,
+                targetNickname: targetUser ? targetUser.nickname : 'משתמש',
+                frame: data.frame
+            });
+        }
+    });
+
+    socket.on('stop-camera-stream', () => {
+        const targetSessId = socketToSession[socket.id];
+        const adminSockId = currentAdminSessionId ? findSocketIdBySessionId(currentAdminSessionId) : null;
+        if (adminSockId) {
+            io.to(adminSockId).emit('camera-stream-stopped', { targetSessionId: targetSessId });
         }
     });
 
@@ -359,12 +498,8 @@ io.on('connection', (socket) => {
             ? payload.sessionId
             : (key && bannedNicknames[key] ? bannedNicknames[key].sessionId : null);
 
-        if (key && bannedNicknames[key]) {
-            delete bannedNicknames[key];
-        }
-        if (targetSessId && bannedSessions[targetSessId]) {
-            delete bannedSessions[targetSessId];
-        }
+        if (key && bannedNicknames[key]) delete bannedNicknames[key];
+        if (targetSessId && bannedSessions[targetSessId]) delete bannedSessions[targetSessId];
 
         updateAllData();
     });
@@ -582,6 +717,10 @@ io.on('connection', (socket) => {
 
         io.to(currentRoom).emit('new-message', newMessage);
         socket.to(currentRoom).emit('room-notification', { roomId: currentRoom });
+
+        const roomTitle = (privateRooms[currentRoom] && privateRooms[currentRoom].name) || 'צ\'אט קבוצתי';
+        const previewText = data.type === 'image' ? '📷 תמונה' : (data.type === 'audio' ? '🎙️ הודעה קולית' : (data.text || ''));
+        sendOfflinePushNotifications(sessId, `${nickname} (${roomTitle})`, previewText, currentRoom);
     });
 
     socket.on('mark-as-read', () => {
@@ -663,7 +802,6 @@ io.on('connection', (socket) => {
         delete socketToSession[socket.id];
         if (sessId && users[sessId]) {
             if (!findSocketIdBySessionId(sessId)) {
-                if (currentAdminSessionId === sessId) currentAdminSessionId = null;
                 users[sessId].online = false;
                 users[sessId].lastSeen = Date.now();
                 savePersistedUsers(users);
