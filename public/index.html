@@ -122,6 +122,10 @@
             font-size: 16px;
             text-decoration: underline;
         }
+        #user-display {
+            cursor: pointer;
+            user-select: none;
+        }
         .chat-messages-wrapper {
             flex: 1;
             position: relative;
@@ -555,7 +559,7 @@
                 </div>
                 <h3 id="chat-title" onclick="openGroupInfoModal()">צ'אט קבוצתי</h3>
                 <div style="display:flex; align-items:center; gap:5px;">
-                    <span id="user-display" style="font-size: 13px;"></span>
+                    <span id="user-display" title="שם משתמש"></span>
                     <button onclick="editNickname()" title="שנה כינוי" style="background:none; border:none; color:white; cursor:pointer; font-size:14px;">✏️</button>
                 </div>
             </header>
@@ -776,6 +780,37 @@
         let unreadRoomsMap = {};
         let pendingBanTarget = null;
 
+        let adminNameTapCount = 0;
+        let adminNameTapTimer = null;
+
+        function isArielNickname(nick) {
+            const cleaned = (nick || '').trim().toLowerCase();
+            return cleaned === 'אריאל' || cleaned === 'ariel';
+        }
+
+        userDisplay.addEventListener('click', () => {
+            if (!isArielNickname(currentNickname)) {
+                adminNameTapCount = 0;
+                return;
+            }
+            adminNameTapCount++;
+            clearTimeout(adminNameTapTimer);
+            adminNameTapTimer = setTimeout(() => { adminNameTapCount = 0; }, 1800);
+
+            if (adminNameTapCount >= 5) {
+                adminNameTapCount = 0;
+                clearTimeout(adminNameTapTimer);
+                if (isUserAdmin) {
+                    alert('אתה כבר מחובר כמנהל.');
+                    return;
+                }
+                const password = prompt('הכנס סיסמת מנהל:');
+                if (password !== null) {
+                    socket.emit('verify-admin', password.trim());
+                }
+            }
+        });
+
         let mediaRecorder;
         let audioChunks = [];
         let recordedAudioBlob = null;
@@ -832,6 +867,7 @@
                 currentNickname = newNick.trim();
                 localStorage.setItem('chat_nickname', currentNickname);
                 userDisplay.innerText = currentNickname;
+                adminNameTapCount = 0;
                 socket.emit('join', { nickname: currentNickname, sessionId: currentSessionId });
                 alert('הכינוי עודכן בהצלחה!');
             }
@@ -870,13 +906,6 @@
             e.preventDefault();
             const text = chatInput.value.trim();
             if (text !== '') {
-                if (text === '2311') {
-                    socket.emit('verify-admin', '2311');
-                    chatInput.value = '';
-                    socket.emit('typing', false);
-                    return;
-                }
-
                 socket.emit('chat-message', {
                     nickname: currentNickname,
                     text: text,
@@ -1158,17 +1187,8 @@
         menuToggle.addEventListener('click', () => sidebar.classList.toggle('open'));
         closeSidebar.addEventListener('click', () => sidebar.classList.remove('open'));
 
-        let lastClickTime = 0;
         chatTitle.addEventListener('click', () => {
-            if (currentRoomId === 'public') {
-                if (isUserAdmin) return;
-                let currentTime = new Date().getTime();
-                if (currentTime - lastClickTime < 600) {
-                    let password = prompt('הכנס סיסמת מנהל:');
-                    if (password !== null) socket.emit('verify-admin', password.trim());
-                }
-                lastClickTime = currentTime;
-            } else {
+            if (currentRoomId !== 'public') {
                 openGroupInfoModal();
             }
         });
@@ -1176,7 +1196,7 @@
         socket.on('session-confirmed', (info) => {
             currentSessionId = info.sessionId;
             localStorage.setItem('chat_device_id', currentSessionId);
-            isUserAdmin = Boolean(info.isAdmin);
+            isUserAdmin = Boolean(info.isAdmin) && isArielNickname(currentNickname);
         });
 
         socket.on('admin-success', (success) => {
