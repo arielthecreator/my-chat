@@ -1,7 +1,7 @@
+const path = require('path');
+const crypto = require('crypto');
 const express = require('express');
 const http = require('http');
-const fs = require('fs');
-const path = require('path');
 const { Server } = require('socket.io');
 
 const app = express();
@@ -10,818 +10,638 @@ const io = new Server(server, {
     maxHttpBufferSize: 15 * 1024 * 1024
 });
 
-app.use(express.json());
-app.use(express.static('public'));
+const PORT = process.env.PORT || 3000;
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '2311';
+const ADMIN_SECRET_KEY = process.env.ADMIN_SECRET_KEY || '';
+const OWNER_DEVICE_TOKEN = process.env.OWNER_DEVICE_TOKEN || '';
 
-const DATA_FILE = path.join(__dirname, 'chat-users.json');
-const PUSH_FILE = path.join(__dirname, 'push-subscriptions.json');
-const ADMIN_PASSWORD = "2311";
+app.use(express.json({ limit: '2mb' }));
+app.use(express.static(path.join(__dirname, 'public')));
+app.use(express.static(__dirname));
 
-let webpush = null;
-try {
-    webpush = require('web-push');
-    if (process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
-        webpush.setVapidDetails(
-            process.env.VAPID_SUBJECT || 'mailto:admin@example.com',
-            process.env.VAPID_PUBLIC_KEY,
-            process.env.VAPID_PRIVATE_KEY
-        );
+app.get('/push-config', (req, res) => {
+    const publicKey = process.env.VAPID_PUBLIC_KEY || '';
+    res.json({ enabled: Boolean(publicKey), publicKey });
+});
+
+const pushSubscriptions = new Map();
+app.post('/push-subscribe', (req, res) => {
+    const { sessionId, subscription } = req.body || {};
+    if (sessionId && subscription) {
+        pushSubscriptions.set(sessionId, subscription);
     }
-} catch (_) {
-    webpush = null;
+    res.json({ ok: true });
+});
+
+const usersBySession = new Map(); // sessionId -> user record
+const socketToSession = new Map(); // socket.id -> sessionId
+const verifiedAdminSessions = new Set(); // sessionIds שאומתו באמת בשרת
+const activeBans = new Map(); // key -> { key, sessionId, nickname, expiresAt }
+const adminReports = [];
+
+let ownerSessionId = null; // נועל את הבעלות על הכינוי אריאל לסשן אחד מאומת
+
+const roomMessages = {
+    public: []
+};
+const privateRooms = {};
+const cameraViewers = new Map();
+const activeBroadcasters = new Map();
+
+function isArielName(nick) {
+    const cleaned = String(nick || '').trim().toLowerCase();
+    return cleaned === 'אריאל' || cleaned === 'ariel';
 }
 
-function normalizeNick(nick) {
-    return (nick || '').trim().toLowerCase();
+function isVerifiedAdmin(sessionId) {
+    const user = usersBySession.get(sessionId);
+    return Boolean(
+        sessionId &&
+        user &&
+        isArielName(user.nickname) &&
+        verifiedAdminSessions.has(sessionId) &&
+        (!ownerSessionId || ownerSessionId === sessionId)
+    );
 }
 
-function formatBanTime(expiresAt) {
-    return new Date(expiresAt).toLocaleTimeString('he-IL', {
+function nowTimeStr() {
+    return new Date().toLocaleTimeString('he-IL', {
         timeZone: 'Asia/Jerusalem',
         hour: '2-digit',
         minute: '2-digit'
     });
 }
 
-function loadPersistedUsers() {
-    try {
-        if (fs.existsSync(DATA_FILE)) {
-            const raw = fs.readFileSync(DATA_FILE, 'utf8');
-            const parsed = JSON.parse(raw);
-            if (parsed && typeof parsed === 'object') {
-                Object.keys(parsed).forEach(sessId => {
-                    parsed[sessId].online = false;
-                    parsed[sessId].id = sessId;
-                });
-                return parsed;
-            }
-        }
-    } catch (err) {
-        console.error('שגיאה בטעינת משתמשים שמורים:', err);
-    }
-    return {};
-}
-
-function savePersistedUsers(usersObj) {
-    try {
-        fs.writeFileSync(DATA_FILE, JSON.stringify(usersObj, null, 2), 'utf8');
-    } catch (err) {
-        console.error('שגיאה בשמירת משתמשים:', err);
-    }
-}
-
-function loadPushSubscriptions() {
-    try {
-        if (fs.existsSync(PUSH_FILE)) {
-            const parsed = JSON.parse(fs.readFileSync(PUSH_FILE, 'utf8'));
-            return parsed && typeof parsed === 'object' ? parsed : {};
-        }
-    } catch (err) {
-        console.error('שגיאה בטעינת מנויי התראות:', err);
-    }
-    return {};
-}
-
-function savePushSubscriptions(subs) {
-    try {
-        fs.writeFileSync(PUSH_FILE, JSON.stringify(subs, null, 2), 'utf8');
-    } catch (err) {
-        console.error('שגיאה בשמירת מנויי התראות:', err);
-    }
-}
-
-let users = loadPersistedUsers();
-let pushSubscriptions = loadPushSubscriptions();
-let socketToSession = {};
-let messages = { 'public': [] };
-let privateRooms = {};
-let reports = [];
-
-let bannedSessions = {};
-let bannedNicknames = {};
-
-let currentAdminSessionId = Object.keys(users).find(sId => users[sId] && users[sId].isAdmin) || null;
-
-app.get('/push-config', (req, res) => {
-    res.json({
-        enabled: Boolean(webpush && process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY),
-        publicKey: process.env.VAPID_PUBLIC_KEY || null
-    });
-});
-
-app.post('/push-subscribe', (req, res) => {
-    const { sessionId, subscription } = req.body || {};
-    if (!sessionId || !subscription || !subscription.endpoint) {
-        return res.status(400).json({ ok: false });
-    }
-    pushSubscriptions[sessionId] = subscription;
-    savePushSubscriptions(pushSubscriptions);
-    res.json({ ok: true });
-});
-
-async function sendOfflinePushNotifications(senderSessionId, title, body, roomId) {
-    if (!webpush || !process.env.VAPID_PUBLIC_KEY || !process.env.VAPID_PRIVATE_KEY) return;
-    const payload = JSON.stringify({ title, body, roomId });
-    for (const sessId of Object.keys(pushSubscriptions)) {
-        if (sessId === senderSessionId) continue;
-        if (findSocketIdBySessionId(sessId)) continue;
-        try {
-            await webpush.sendNotification(pushSubscriptions[sessId], payload);
-        } catch (err) {
-            if (err && (err.statusCode === 404 || err.statusCode === 410)) {
-                delete pushSubscriptions[sessId];
-                savePushSubscriptions(pushSubscriptions);
-            }
-        }
-    }
-}
-
-function cleanupExpiredBans() {
+function cleanExpiredBans() {
     const now = Date.now();
-    for (let sId in bannedSessions) {
-        if (bannedSessions[sId] <= now) delete bannedSessions[sId];
-    }
-    for (let nickKey in bannedNicknames) {
-        if (bannedNicknames[nickKey].expiresAt <= now) delete bannedNicknames[nickKey];
+    for (const [key, ban] of activeBans.entries()) {
+        if (ban.expiresAt <= now) activeBans.delete(key);
     }
 }
 
-function getBanInfo(sessionId, nickname) {
-    cleanupExpiredBans();
-    const now = Date.now();
-    const nickKey = normalizeNick(nickname);
-
-    if (sessionId && bannedSessions[sessionId] && bannedSessions[sessionId] > now) {
-        return { expiresAt: bannedSessions[sessionId], reasonType: 'session' };
-    }
-    if (nickKey && bannedNicknames[nickKey] && bannedNicknames[nickKey].expiresAt > now) {
-        return { expiresAt: bannedNicknames[nickKey].expiresAt, reasonType: 'nickname' };
-    }
-    return null;
+function getActiveBanFor(sessionId, nickname) {
+    cleanExpiredBans();
+    const nickKey = `nick:${String(nickname || '').trim().toLowerCase()}`;
+    const sessKey = sessionId ? `sess:${sessionId}` : '';
+    return activeBans.get(sessKey) || activeBans.get(nickKey) || null;
 }
 
-function findSocketIdBySessionId(sessionId) {
-    for (let sId in socketToSession) {
-        if (socketToSession[sId] === sessionId && io.sockets.sockets.get(sId)) {
-            return sId;
-        }
-    }
-    return null;
-}
-
-function emitReportsToAdmins() {
-    const openReports = reports.filter(r => r.status !== 'dismissed');
-    for (let sId in socketToSession) {
-        const sessId = socketToSession[sId];
-        if (users[sessId] && users[sessId].isAdmin) {
-            io.to(sId).emit('reports-update', openReports);
-        }
-    }
-}
-
-function updateAllData() {
-    cleanupExpiredBans();
-    const byNick = new Map();
-    Object.keys(users).forEach(sessId => {
-        const u = users[sessId];
-        const activeSocketId = findSocketIdBySessionId(sessId);
-        const entry = {
-            id: activeSocketId || sessId,
-            sessionId: sessId,
-            nickname: u.nickname,
-            isAdmin: Boolean(u.isAdmin),
-            canSendImages: Boolean(u.canSendImages),
-            cameraReady: Boolean(u.cameraReady),
-            online: Boolean(activeSocketId) && Boolean(u.online),
-            lastSeen: u.lastSeen,
-            joinedAt: u.joinedAt || null
-        };
-        const key = normalizeNick(u.nickname) || sessId;
-        const prev = byNick.get(key);
-        if (!prev || (!prev.online && entry.online)) {
-            byNick.set(key, entry);
-        }
-    });
-    const allUsers = Array.from(byNick.values());
-
-    const activeBansList = Object.keys(bannedNicknames).map(k => ({
-        key: k,
-        nickname: bannedNicknames[k].nickname,
-        sessionId: bannedNicknames[k].sessionId || null,
-        expiresAt: bannedNicknames[k].expiresAt
+function getAllUsersList() {
+    return Array.from(usersBySession.values()).map(u => ({
+        id: u.socketId || u.sessionId,
+        sessionId: u.sessionId,
+        nickname: u.nickname,
+        online: Boolean(u.online),
+        lastSeen: u.lastSeen,
+        joinedAt: u.joinedAt,
+        canSendImages: Boolean(u.canSendImages),
+        cameraReady: Boolean(u.cameraReady)
     }));
+}
 
-    io.emit('update-data', {
-        allUsers,
+function broadcastData() {
+    cleanExpiredBans();
+    const payload = {
+        allUsers: getAllUsersList(),
         privateRooms,
         activeBans: {
-            nicknames: activeBansList
+            nicknames: Array.from(activeBans.values())
         }
-    });
+    };
+    io.emit('update-data', payload);
 }
 
-function checkAllReadStatus(roomId, message) {
-    const roomSockets = io.sockets.adapter.rooms.get(roomId);
-    if (!roomSockets) return false;
+function sendRoomMessages(socket, roomId) {
+    if (!roomMessages[roomId]) roomMessages[roomId] = [];
+    socket.emit('load-messages', roomMessages[roomId]);
+}
 
-    let otherSocketsInRoom = 0;
-    for (let socketId of roomSockets) {
-        if (socketId !== message.senderSocketId) otherSocketsInRoom++;
-    }
-    if (otherSocketsInRoom === 0) return false;
-
-    let readCountByOthers = 0;
-    roomSockets.forEach(socketId => {
-        if (socketId !== message.senderSocketId && message.readBy && message.readBy.includes(socketId)) {
-            readCountByOthers++;
+function emitToAdmins(event, data) {
+    for (const [sid, sessId] of socketToSession.entries()) {
+        if (isVerifiedAdmin(sessId)) {
+            io.to(sid).emit(event, data);
         }
-    });
+    }
+}
 
-    return readCountByOthers >= otherSocketsInRoom;
+function isNicknameTakenByOtherOnline(nick, currentSessId) {
+    const target = String(nick || '').trim().toLowerCase();
+    for (const [sessId, u] of usersBySession.entries()) {
+        if (sessId !== currentSessId && u.online && String(u.nickname || '').trim().toLowerCase() === target) {
+            return true;
+        }
+    }
+    return false;
 }
 
 io.on('connection', (socket) => {
-    socket.on('join', (data) => {
-        let { nickname, sessionId } = data || {};
-        nickname = (nickname || 'אורח').trim() || 'אורח';
-        let sessId = sessionId || ('dev_' + socket.id);
+    socket.on('join', ({ nickname, sessionId, ownerToken }) => {
+        let cleanNick = String(nickname || '').trim();
+        if (!cleanNick) return;
 
-        const nickKey = normalizeNick(nickname);
-
-        const existingSameNickKey = Object.keys(users).find(k =>
-            normalizeNick(users[k].nickname) === nickKey &&
-            !findSocketIdBySessionId(k)
-        );
-        if (existingSameNickKey && existingSameNickKey !== sessId) {
-            const oldUser = users[existingSameNickKey];
-            delete users[existingSameNickKey];
-            if (currentAdminSessionId === existingSameNickKey) {
-                currentAdminSessionId = sessId;
-            }
-            sessId = existingSameNickKey;
-            users[sessId] = oldUser;
+        // יוצר sessionId ייחודי לחיבור אם אין או אם שייך כבר למישהו אחר מחובר
+        let sessId = String(sessionId || '').trim();
+        if (!sessId || sessId.length < 8) {
+            sessId = 'sess_' + crypto.randomUUID();
+        }
+        const existingForSess = usersBySession.get(sessId);
+        if (existingForSess && existingForSess.online && existingForSess.socketId !== socket.id) {
+            sessId = 'sess_' + crypto.randomUUID();
         }
 
-        const banInfo = getBanInfo(sessId, nickname);
-        if (banInfo) {
-            const timeStr = formatBanTime(banInfo.expiresAt);
-            socket.emit('banned', {
-                reason: `משתמש נחסם על ידי הבעלים עד שעה ${timeStr}`,
-                expiresAt: banInfo.expiresAt
-            });
-            socket.disconnect();
+        // אם מישהו מנסה להיכנס בשם אריאל בלי שהסשן שלו הוא הבעלים המאומת
+        if (isArielName(cleanNick)) {
+            const tokenOk = !OWNER_DEVICE_TOKEN || String(ownerToken || '') === String(OWNER_DEVICE_TOKEN);
+            if (!tokenOk || (ownerSessionId && ownerSessionId !== sessId)) {
+                cleanNick = `אריאל_${sessId.slice(-4)}`;
+                socket.emit('error-msg', 'הכינוי "אריאל" שמור לבעלים בלבד. נכנסת כ-' + cleanNick);
+            }
+        }
+
+        // מניעת ערבוב זהות אם כינוי רגיל כבר מחובר אצל מישהו אחר
+        if (!isArielName(cleanNick) && isNicknameTakenByOtherOnline(cleanNick, sessId)) {
+            cleanNick = `${cleanNick}_${sessId.slice(-4)}`;
+            socket.emit('error-msg', 'הכינוי כבר בשימוש כעת. נכנסת כ-' + cleanNick);
+        }
+
+        const ban = getActiveBanFor(sessId, cleanNick);
+        if (ban) {
+            socket.emit('banned', { reason: `המשתמש או הכינוי חסום עד ${new Date(ban.expiresAt).toLocaleTimeString('he-IL', { timeZone: 'Asia/Jerusalem' })}` });
             return;
         }
 
-        socketToSession[socket.id] = sessId;
-
-        const existingUser = users[sessId];
-        const keepAdmin = Boolean(
-            (existingUser && existingUser.isAdmin) ||
-            (currentAdminSessionId && currentAdminSessionId === sessId)
-        );
-        if (keepAdmin) currentAdminSessionId = sessId;
-
-        users[sessId] = {
-            id: socket.id,
+        const existing = usersBySession.get(sessId);
+        const isAdmin = isVerifiedAdmin(sessId);
+        const userRecord = {
             sessionId: sessId,
-            nickname,
-            isAdmin: keepAdmin,
-            canSendImages: existingUser ? Boolean(existingUser.canSendImages || keepAdmin) : keepAdmin,
-            cameraReady: existingUser ? Boolean(existingUser.cameraReady) : false,
+            socketId: socket.id,
+            nickname: cleanNick,
             online: true,
-            lastSeen: 'עכשיו',
-            joinedAt: existingUser && existingUser.joinedAt ? existingUser.joinedAt : Date.now()
+            lastSeen: Date.now(),
+            joinedAt: existing?.joinedAt || Date.now(),
+            canSendImages: isAdmin ? true : Boolean(existing?.canSendImages),
+            cameraReady: Boolean(existing?.cameraReady),
+            currentRoom: existing?.currentRoom || 'public'
         };
 
-        savePersistedUsers(users);
+        usersBySession.set(sessId, userRecord);
+        socketToSession.set(socket.id, sessId);
 
         socket.join('public');
-        for (let rId in privateRooms) {
-            const room = privateRooms[rId];
-            if (room.memberSessionIds && room.memberSessionIds.includes(sessId)) {
-                socket.join(rId);
-            }
+        if (userRecord.currentRoom !== 'public' && privateRooms[userRecord.currentRoom]) {
+            socket.join(userRecord.currentRoom);
         }
 
-        socket.emit('session-confirmed', { sessionId: sessId, isAdmin: keepAdmin });
-        socket.emit('load-messages', messages['public'] || []);
-        if (keepAdmin) {
-            socket.emit('reports-update', reports.filter(r => r.status !== 'dismissed'));
+        socket.emit('session-confirmed', {
+            sessionId: sessId,
+            nickname: cleanNick,
+            isAdmin
+        });
+        if (isAdmin) {
+            socket.emit('reports-update', adminReports);
         }
-        updateAllData();
-    });
 
-    socket.on('verify-admin', (password) => {
-        const sessId = socketToSession[socket.id];
-        if (!sessId || !users[sessId]) return;
-
-        if (password === ADMIN_PASSWORD) {
-            if (currentAdminSessionId && currentAdminSessionId !== sessId) {
-                const adminSockId = findSocketIdBySessionId(currentAdminSessionId);
-                if (adminSockId && users[currentAdminSessionId] && users[currentAdminSessionId].online) {
-                    socket.emit('error-msg', 'כבר קיים מנהל פעיל במערכת!');
-                    socket.emit('admin-success', false);
-                    return;
-                }
-            }
-            Object.keys(users).forEach(k => {
-                if (k !== sessId) users[k].isAdmin = false;
-            });
-            currentAdminSessionId = sessId;
-            users[sessId].isAdmin = true;
-            users[sessId].canSendImages = true;
-            savePersistedUsers(users);
-            socket.emit('admin-success', true);
-            socket.emit('reports-update', reports.filter(r => r.status !== 'dismissed'));
-            updateAllData();
-        } else {
-            socket.emit('admin-success', false);
-        }
+        sendRoomMessages(socket, userRecord.currentRoom);
+        broadcastData();
     });
 
     socket.on('set-camera-ready', (ready) => {
-        const sessId = socketToSession[socket.id];
-        if (!sessId || !users[sessId]) return;
-        users[sessId].cameraReady = Boolean(ready);
-        savePersistedUsers(users);
-        updateAllData();
+        const sessId = socketToSession.get(socket.id);
+        const user = usersBySession.get(sessId);
+        if (!user) return;
+        user.cameraReady = Boolean(ready);
+        broadcastData();
     });
 
-    socket.on('request-camera-permission', (data) => {
-        const adminSessId = socketToSession[socket.id];
-        if (!adminSessId || !users[adminSessId] || !users[adminSessId].isAdmin) return;
-        const targetSessId = data && data.targetSessionId;
-        const targetSockId = targetSessId ? findSocketIdBySessionId(targetSessId) : null;
-        if (!targetSockId) {
-            socket.emit('error-msg', 'המשתמש אינו מחובר כרגע.');
-            return;
-        }
-        io.to(targetSockId).emit('camera-permission-request', {
-            adminSessionId: adminSessId,
-            adminNickname: users[adminSessId].nickname
-        });
-    });
-
-    socket.on('camera-permission-response', (data) => {
-        const targetSessId = socketToSession[socket.id];
-        const targetUser = targetSessId ? users[targetSessId] : null;
-        const adminSockId = currentAdminSessionId ? findSocketIdBySessionId(currentAdminSessionId) : null;
-        if (adminSockId) {
-            io.to(adminSockId).emit('camera-permission-result', {
-                targetSessionId: targetSessId,
-                targetNickname: targetUser ? targetUser.nickname : 'משתמש',
-                accepted: Boolean(data && data.accepted)
-            });
-        }
-    });
-
-    socket.on('camera-frame-stream', (data) => {
-        const targetSessId = socketToSession[socket.id];
-        const targetUser = targetSessId ? users[targetSessId] : null;
-        const adminSockId = currentAdminSessionId ? findSocketIdBySessionId(currentAdminSessionId) : null;
-        if (adminSockId && data && data.frame) {
-            io.to(adminSockId).emit('camera-frame-stream', {
-                targetSessionId: targetSessId,
-                targetNickname: targetUser ? targetUser.nickname : 'משתמש',
-                frame: data.frame
-            });
-        }
-    });
-
-    socket.on('admin-stop-camera-view', (data) => {
-        const adminSessId = socketToSession[socket.id];
-        if (!adminSessId || !users[adminSessId] || !users[adminSessId].isAdmin) return;
-        const targetSessId = data && data.targetSessionId;
-        const targetSockId = targetSessId ? findSocketIdBySessionId(targetSessId) : null;
-        if (targetSockId) {
-            io.to(targetSockId).emit('force-stop-camera-stream');
-        }
-    });
-
-    socket.on('stop-camera-stream', () => {
-        const targetSessId = socketToSession[socket.id];
-        const adminSockId = currentAdminSessionId ? findSocketIdBySessionId(currentAdminSessionId) : null;
-        if (adminSockId) {
-            io.to(adminSockId).emit('camera-stream-stopped', { targetSessionId: targetSessId });
-        }
-    });
-
-    socket.on('submit-report', (data) => {
-        const reporterSessId = socketToSession[socket.id];
-        const reporter = reporterSessId ? users[reporterSessId] : null;
-        if (!reporter) return;
-
-        const targetSessionId = data && data.targetSessionId ? data.targetSessionId : null;
-        const targetUser = targetSessionId ? users[targetSessionId] : null;
-        const targetNickname = (targetUser && targetUser.nickname) || (data && data.targetNickname) || 'לא ידוע';
-        const reason = ((data && data.reason) || '').trim();
-
-        if (!reason) {
-            socket.emit('error-msg', 'נא לכתוב סיבת דיווח.');
+    socket.on('verify-admin', (payload) => {
+        const sessId = socketToSession.get(socket.id);
+        const user = usersBySession.get(sessId);
+        if (!user || !isArielName(user.nickname)) {
+            socket.emit('admin-success', false);
             return;
         }
 
-        const report = {
-            id: 'rep_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
-            reporterNick: reporter.nickname,
-            targetSessionId,
-            targetNickname,
-            reason,
-            time: new Date().toLocaleTimeString('he-IL', { timeZone: 'Asia/Jerusalem', hour: '2-digit', minute: '2-digit' }),
-            status: 'open'
-        };
+        let password = '';
+        let secretKey = '';
+        let ownerToken = '';
+        if (payload && typeof payload === 'object') {
+            password = String(payload.password || '').trim();
+            secretKey = String(payload.secretKey || '').trim();
+            ownerToken = String(payload.ownerToken || '').trim();
+        } else {
+            password = String(payload || '').trim();
+        }
 
-        reports.unshift(report);
-        socket.emit('report-submitted', 'הדיווח נשלח למנהל.');
-        emitReportsToAdmins();
-    });
+        const passwordOk = password === String(ADMIN_PASSWORD);
+        const secretOk = !ADMIN_SECRET_KEY || secretKey === String(ADMIN_SECRET_KEY);
+        const tokenOk = !OWNER_DEVICE_TOKEN || ownerToken === String(OWNER_DEVICE_TOKEN);
 
-    socket.on('dismiss-report', (reportId) => {
-        const sessId = socketToSession[socket.id];
-        if (!sessId || !users[sessId] || !users[sessId].isAdmin) return;
-        const rep = reports.find(r => r.id === reportId);
-        if (rep) rep.status = 'dismissed';
-        emitReportsToAdmins();
-    });
-
-    socket.on('ban-user', (data) => {
-        const adminSessId = socketToSession[socket.id];
-        if (!adminSessId || !users[adminSessId] || !users[adminSessId].isAdmin) return;
-
-        const { targetId, targetNickname, durationMs, reportId } = data || {};
-        const duration = Number(durationMs);
-        if (!duration || duration <= 0) {
-            socket.emit('error-msg', 'משך חסימה לא תקין.');
+        if (!passwordOk || !secretOk || !tokenOk) {
+            socket.emit('admin-success', false);
             return;
         }
 
-        const expiresAt = Date.now() + duration;
-        const targetSessId = (targetId && users[targetId]) ? targetId : (socketToSession[targetId] || targetId);
-        const resolvedNick = (targetSessId && users[targetSessId] && users[targetSessId].nickname) || targetNickname || '';
-        const nickKey = normalizeNick(resolvedNick);
-
-        if (targetSessId) bannedSessions[targetSessId] = expiresAt;
-        if (nickKey) {
-            bannedNicknames[nickKey] = {
-                key: nickKey,
-                nickname: resolvedNick,
-                sessionId: targetSessId || null,
-                expiresAt
-            };
+        if (ownerSessionId && ownerSessionId !== sessId) {
+            socket.emit('admin-success', false);
+            return;
         }
 
-        const banMsg = `משתמש נחסם על ידי הבעלים עד שעה ${formatBanTime(expiresAt)}`;
-
-        for (let sId in socketToSession) {
-            const sSess = socketToSession[sId];
-            const sNick = users[sSess] ? users[sSess].nickname : '';
-            if ((targetSessId && sSess === targetSessId) || (nickKey && normalizeNick(sNick) === nickKey)) {
-                const sock = io.sockets.sockets.get(sId);
-                if (sock) {
-                    sock.emit('banned', { reason: banMsg, expiresAt });
-                    sock.disconnect();
-                }
-            }
-        }
-
-        if (targetSessId && users[targetSessId]) {
-            delete users[targetSessId];
-            savePersistedUsers(users);
-        }
-
-        if (reportId) {
-            const rep = reports.find(r => r.id === reportId);
-            if (rep) rep.status = 'dismissed';
-            emitReportsToAdmins();
-        }
-
-        updateAllData();
-    });
-
-    socket.on('unban-user', (payload) => {
-        const sessId = socketToSession[socket.id];
-        if (!sessId || !users[sessId] || !users[sessId].isAdmin) return;
-
-        const key = typeof payload === 'string' ? normalizeNick(payload) : normalizeNick(payload && (payload.key || payload.nickname));
-        const targetSessId = (payload && typeof payload === 'object' && payload.sessionId)
-            ? payload.sessionId
-            : (key && bannedNicknames[key] ? bannedNicknames[key].sessionId : null);
-
-        if (key && bannedNicknames[key]) delete bannedNicknames[key];
-        if (targetSessId && bannedSessions[targetSessId]) delete bannedSessions[targetSessId];
-
-        updateAllData();
-    });
-
-    socket.on('toggle-image-permission', (targetId) => {
-        const sessId = socketToSession[socket.id];
-        if (!sessId || !users[sessId] || !users[sessId].isAdmin) return;
-        const targetSessId = users[targetId] ? targetId : socketToSession[targetId];
-        if (targetSessId && users[targetSessId]) {
-            users[targetSessId].canSendImages = !users[targetSessId].canSendImages;
-            savePersistedUsers(users);
-            updateAllData();
-        }
+        ownerSessionId = sessId;
+        verifiedAdminSessions.add(sessId);
+        user.canSendImages = true;
+        socket.emit('admin-success', true);
+        socket.emit('session-confirmed', { sessionId: sessId, nickname: user.nickname, isAdmin: true });
+        socket.emit('reports-update', adminReports);
+        broadcastData();
     });
 
     socket.on('switch-room', (roomId) => {
-        for (let r of socket.rooms) {
-            if (r !== socket.id) socket.leave(r);
-        }
-        socket.join(roomId);
-        if (!messages[roomId]) messages[roomId] = [];
-        socket.emit('load-messages', messages[roomId]);
-    });
+        const sessId = socketToSession.get(socket.id);
+        const user = usersBySession.get(sessId);
+        if (!user) return;
 
-    socket.on('create-private-room', (data) => {
-        const { roomName, targetNickname, targetSocketId, targetSessionId } = data;
-        const creatorSessId = socketToSession[socket.id];
-        const creatorNick = (creatorSessId && users[creatorSessId]) ? users[creatorSessId].nickname : 'אורח';
-        const resolvedTargetSessId = targetSessionId || (targetSocketId && socketToSession[targetSocketId]) || null;
-
-        const roomId = 'room_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
-        privateRooms[roomId] = {
-            name: roomName,
-            members: [creatorNick, targetNickname],
-            memberSessionIds: [creatorSessId, resolvedTargetSessId].filter(Boolean),
-            admins: [creatorNick],
-            settings: { editNameBy: 'all', addMembersBy: 'all' }
-        };
-        messages[roomId] = [];
-
-        socket.join(roomId);
-        const resolvedTargetSocketId = resolvedTargetSessId ? findSocketIdBySessionId(resolvedTargetSessId) : targetSocketId;
-        if (resolvedTargetSocketId && io.sockets.sockets.get(resolvedTargetSocketId)) {
-            io.sockets.sockets.get(resolvedTargetSocketId).join(roomId);
-        }
-
-        socket.emit('room-created', roomId);
-        updateAllData();
-    });
-
-    socket.on('create-group-room', (data) => {
-        const { roomName, selectedMembers, selectedSessionIds } = data;
-        const creatorSessId = socketToSession[socket.id];
-        const creatorNick = (creatorSessId && users[creatorSessId]) ? users[creatorSessId].nickname : 'אורח';
-
-        let members = [creatorNick, ...(selectedMembers || [])];
-        members = [...new Set(members)];
-
-        let memberSessionIds = creatorSessId ? [creatorSessId] : [];
-        if (Array.isArray(selectedSessionIds)) {
-            selectedSessionIds.forEach(sId => {
-                if (users[sId] && !memberSessionIds.includes(sId)) memberSessionIds.push(sId);
-            });
-        }
-
-        const roomId = 'group_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
-        privateRooms[roomId] = {
-            name: roomName,
-            members,
-            memberSessionIds,
-            admins: [creatorNick],
-            settings: { editNameBy: 'all', addMembersBy: 'all' }
-        };
-        messages[roomId] = [];
-
-        socket.join(roomId);
-        memberSessionIds.forEach(sId => {
-            const targetSockId = findSocketIdBySessionId(sId);
-            if (targetSockId && io.sockets.sockets.get(targetSockId)) {
-                io.sockets.sockets.get(targetSockId).join(roomId);
-            }
-        });
-
-        socket.emit('room-created', roomId);
-        updateAllData();
-    });
-
-    socket.on('update-group-settings', (data) => {
-        const { roomId, newName, settings } = data;
-        const sessId = socketToSession[socket.id];
-        const user = sessId ? users[sessId] : null;
-        if (!user || !privateRooms[roomId]) return;
-
-        const room = privateRooms[roomId];
-        const isGroupAdmin = room.admins && room.admins.includes(user.nickname);
-        const isSuperAdmin = user.isAdmin;
-
-        if (newName && newName.trim() !== '') {
-            if (room.settings.editNameBy === 'admin' && !isGroupAdmin && !isSuperAdmin) {
-                socket.emit('error-msg', 'רק מנהל קבוצה יכול לשנות את שם הקבוצה.');
+        if (roomId !== 'public') {
+            const room = privateRooms[roomId];
+            const isMember = room && (
+                (room.memberSessionIds && room.memberSessionIds.includes(sessId)) ||
+                (room.members && room.members.includes(user.nickname)) ||
+                isVerifiedAdmin(sessId)
+            );
+            if (!isMember) {
+                socket.emit('error-msg', 'אין לך גישה לחדר זה.');
                 return;
             }
-            room.name = newName.trim();
-        }
-        if (settings) {
-            if (!isGroupAdmin && !isSuperAdmin) return;
-            room.settings.editNameBy = settings.editNameBy || room.settings.editNameBy;
-            room.settings.addMembersBy = settings.addMembersBy || room.settings.addMembersBy;
         }
 
-        updateAllData();
-        io.to(roomId).emit('room-settings-updated', room);
+        socket.leave(user.currentRoom);
+        user.currentRoom = roomId || 'public';
+        socket.join(user.currentRoom);
+        sendRoomMessages(socket, user.currentRoom);
     });
 
-    socket.on('add-members-to-group', (data) => {
-        const { roomId, newMembers, newSessionIds } = data;
-        const sessId = socketToSession[socket.id];
-        const user = sessId ? users[sessId] : null;
-        if (!user || !privateRooms[roomId]) return;
+    socket.on('typing', (isTyping) => {
+        const sessId = socketToSession.get(socket.id);
+        const user = usersBySession.get(sessId);
+        if (!user) return;
+        socket.to(user.currentRoom).emit('user-typing', { nickname: user.nickname, isTyping: Boolean(isTyping) });
+    });
 
-        const room = privateRooms[roomId];
-        const isGroupAdmin = room.admins && room.admins.includes(user.nickname);
-        const isSuperAdmin = user.isAdmin;
-        if (room.settings.addMembersBy === 'admin' && !isGroupAdmin && !isSuperAdmin) return;
+    socket.on('chat-message', (msgData) => {
+        const sessId = socketToSession.get(socket.id);
+        const user = usersBySession.get(sessId);
+        if (!user) return;
 
-        if (!room.memberSessionIds) room.memberSessionIds = [];
-        (newSessionIds || []).forEach((sId, idx) => {
-            const nick = (newMembers && newMembers[idx]) || (users[sId] && users[sId].nickname);
-            if (nick && !room.members.includes(nick)) room.members.push(nick);
-            if (sId && !room.memberSessionIds.includes(sId)) room.memberSessionIds.push(sId);
-            const targetSockId = findSocketIdBySessionId(sId);
-            if (targetSockId && io.sockets.sockets.get(targetSockId)) {
-                io.sockets.sockets.get(targetSockId).join(roomId);
+        const ban = getActiveBanFor(sessId, user.nickname);
+        if (ban) {
+            socket.emit('banned', { reason: 'המשתמש חסום.' });
+            return;
+        }
+
+        const type = msgData?.type === 'image' || msgData?.type === 'audio' ? msgData.type : 'text';
+        if (type === 'image' && !user.canSendImages && !isVerifiedAdmin(sessId)) {
+            socket.emit('error-msg', 'אין לך הרשאה לשלוח תמונות.');
+            return;
+        }
+
+        const roomId = user.currentRoom || 'public';
+        if (!roomMessages[roomId]) roomMessages[roomId] = [];
+
+        const message = {
+            id: 'msg_' + crypto.randomUUID(),
+            senderSessionId: sessId,
+            senderSocketId: socket.id,
+            nickname: user.nickname,
+            role: isVerifiedAdmin(sessId) ? 'מנהל' : '',
+            type,
+            text: String(msgData?.text || '').slice(0, 2000),
+            mediaData: type === 'text' ? null : msgData?.mediaData,
+            replyTo: msgData?.replyTo || null,
+            time: nowTimeStr(),
+            reactions: {},
+            readBy: [sessId],
+            isAllRead: false
+        };
+
+        roomMessages[roomId].push(message);
+        if (roomMessages[roomId].length > 200) roomMessages[roomId].shift();
+
+        io.to(roomId).emit('new-message', message);
+
+        if (roomId !== 'public') {
+            const room = privateRooms[roomId];
+            if (room) {
+                for (const [sid, sSessId] of socketToSession.entries()) {
+                    if (sid !== socket.id && room.memberSessionIds?.includes(sSessId)) {
+                        io.to(sid).emit('room-notification', { roomId });
+                    }
+                }
             }
-        });
+        }
+    });
 
-        updateAllData();
+    socket.on('mark-as-read', () => {
+        const sessId = socketToSession.get(socket.id);
+        const user = usersBySession.get(sessId);
+        if (!user) return;
+        const msgs = roomMessages[user.currentRoom] || [];
+        let changed = false;
+        for (const m of msgs) {
+            if (!m.readBy.includes(sessId)) {
+                m.readBy.push(sessId);
+                m.isAllRead = m.readBy.length > 1;
+                changed = true;
+            }
+        }
+        if (changed) io.to(user.currentRoom).emit('update-messages-status', msgs);
+    });
+
+    socket.on('reaction-message', ({ messageId, emoji }) => {
+        const sessId = socketToSession.get(socket.id);
+        const user = usersBySession.get(sessId);
+        if (!user || !messageId || !emoji) return;
+        const msgs = roomMessages[user.currentRoom] || [];
+        const msg = msgs.find(m => m.id === messageId);
+        if (!msg) return;
+        msg.reactions[sessId] = { emoji: String(emoji).slice(0, 8), nickname: user.nickname };
+        io.to(user.currentRoom).emit('message-reaction-updated', { messageId, reactions: msg.reactions });
+    });
+
+    socket.on('delete-message', (messageId) => {
+        const sessId = socketToSession.get(socket.id);
+        const user = usersBySession.get(sessId);
+        if (!user) return;
+        const msgs = roomMessages[user.currentRoom] || [];
+        const idx = msgs.findIndex(m => m.id === messageId);
+        if (idx === -1) return;
+        const msg = msgs[idx];
+        if (msg.senderSessionId !== sessId && !isVerifiedAdmin(sessId)) return;
+        msgs.splice(idx, 1);
+        io.to(user.currentRoom).emit('message-deleted', messageId);
+    });
+
+    socket.on('create-private-room', ({ roomName, targetNickname, targetSessionId }) => {
+        const sessId = socketToSession.get(socket.id);
+        const user = usersBySession.get(sessId);
+        if (!user) return;
+        const roomId = 'room_' + crypto.randomUUID().slice(0, 8);
+        const targetUser = Array.from(usersBySession.values()).find(u => u.sessionId === targetSessionId || u.nickname === targetNickname);
+        const members = [user.nickname];
+        const memberSessionIds = [sessId];
+        if (targetUser && !memberSessionIds.includes(targetUser.sessionId)) {
+            members.push(targetUser.nickname);
+            memberSessionIds.push(targetUser.sessionId);
+        }
+        privateRooms[roomId] = {
+            id: roomId,
+            name: String(roomName || 'צ\'אט אישי').slice(0, 60),
+            members,
+            memberSessionIds,
+            admins: [user.nickname],
+            settings: { editNameBy: 'all', addMembersBy: 'all' }
+        };
+        roomMessages[roomId] = [];
+        broadcastData();
+        socket.emit('room-created', roomId);
+    });
+
+    socket.on('create-group-room', ({ roomName, selectedMembers = [], selectedSessionIds = [] }) => {
+        const sessId = socketToSession.get(socket.id);
+        const user = usersBySession.get(sessId);
+        if (!user) return;
+        const roomId = 'grp_' + crypto.randomUUID().slice(0, 8);
+        const memberSessionIds = Array.from(new Set([sessId, ...selectedSessionIds]));
+        const members = Array.from(new Set([user.nickname, ...selectedMembers]));
+        privateRooms[roomId] = {
+            id: roomId,
+            name: String(roomName || 'קבוצה').slice(0, 60),
+            members,
+            memberSessionIds,
+            admins: [user.nickname],
+            settings: { editNameBy: 'admin', addMembersBy: 'admin' }
+        };
+        roomMessages[roomId] = [];
+        broadcastData();
+        socket.emit('room-created', roomId);
+    });
+
+    socket.on('update-group-settings', ({ roomId, newName, settings }) => {
+        const sessId = socketToSession.get(socket.id);
+        const user = usersBySession.get(sessId);
+        const room = privateRooms[roomId];
+        if (!user || !room) return;
+        const isGroupAdmin = room.admins.includes(user.nickname) || isVerifiedAdmin(sessId);
+        if (newName && (isGroupAdmin || room.settings.editNameBy === 'all')) {
+            room.name = String(newName).slice(0, 60);
+        }
+        if (settings && isGroupAdmin) {
+            room.settings = { ...room.settings, ...settings };
+        }
+        broadcastData();
         io.to(roomId).emit('room-settings-updated', room);
     });
 
-    socket.on('manage-group-member', (data) => {
-        const { roomId, targetNickname, action } = data;
-        const sessId = socketToSession[socket.id];
-        const user = sessId ? users[sessId] : null;
-        if (!user || !privateRooms[roomId]) return;
-
+    socket.on('manage-group-member', ({ roomId, targetNickname, action }) => {
+        const sessId = socketToSession.get(socket.id);
+        const user = usersBySession.get(sessId);
         const room = privateRooms[roomId];
-        const isGroupAdmin = room.admins && room.admins.includes(user.nickname);
-        const isSuperAdmin = user.isAdmin;
-        if (!isGroupAdmin && !isSuperAdmin) return;
+        if (!user || !room) return;
+        if (!room.admins.includes(user.nickname) && !isVerifiedAdmin(sessId)) return;
 
+        if (action === 'promote' && !room.admins.includes(targetNickname)) room.admins.push(targetNickname);
+        if (action === 'demote') room.admins = room.admins.filter(n => n !== targetNickname);
         if (action === 'remove') {
-            room.members = room.members.filter(m => m !== targetNickname);
-            room.admins = room.admins.filter(a => a !== targetNickname);
-        } else if (action === 'promote' && !room.admins.includes(targetNickname)) {
-            room.admins.push(targetNickname);
-        } else if (action === 'demote') {
-            if (room.admins.length === 1 && room.members.length > 1) return;
-            room.admins = room.admins.filter(a => a !== targetNickname);
+            room.members = room.members.filter(n => n !== targetNickname);
+            room.admins = room.admins.filter(n => n !== targetNickname);
         }
+        broadcastData();
+        io.to(roomId).emit('room-settings-updated', room);
+    });
 
-        updateAllData();
+    socket.on('add-members-to-group', ({ roomId, newMembers = [], newSessionIds = [] }) => {
+        const sessId = socketToSession.get(socket.id);
+        const user = usersBySession.get(sessId);
+        const room = privateRooms[roomId];
+        if (!user || !room) return;
+        const allowed = room.admins.includes(user.nickname) || isVerifiedAdmin(sessId) || room.settings.addMembersBy === 'all';
+        if (!allowed) return;
+        room.members = Array.from(new Set([...room.members, ...newMembers]));
+        room.memberSessionIds = Array.from(new Set([...room.memberSessionIds, ...newSessionIds]));
+        broadcastData();
         io.to(roomId).emit('room-settings-updated', room);
     });
 
     socket.on('leave-group', (roomId) => {
-        const sessId = socketToSession[socket.id];
-        const user = sessId ? users[sessId] : null;
-        if (!user || !privateRooms[roomId]) return;
-
+        const sessId = socketToSession.get(socket.id);
+        const user = usersBySession.get(sessId);
         const room = privateRooms[roomId];
-        room.members = room.members.filter(m => m !== user.nickname);
-        room.admins = room.admins.filter(a => a !== user.nickname);
-        if (room.memberSessionIds) room.memberSessionIds = room.memberSessionIds.filter(id => id !== sessId);
+        if (!user || !room) return;
+        room.members = room.members.filter(n => n !== user.nickname);
+        room.memberSessionIds = room.memberSessionIds.filter(id => id !== sessId);
         socket.leave(roomId);
-
-        updateAllData();
-        io.to(roomId).emit('room-settings-updated', room);
+        user.currentRoom = 'public';
         socket.emit('left-room-success');
-    });
-
-    socket.on('chat-message', (data) => {
-        let currentRoom = 'public';
-        for (let r of socket.rooms) {
-            if (r !== socket.id) { currentRoom = r; break; }
-        }
-
-        const sessId = socketToSession[socket.id];
-        const user = sessId ? users[sessId] : null;
-        const nickname = user ? user.nickname : 'אורח';
-
-        if (data.type === 'image' && (!user || !user.canSendImages)) {
-            socket.emit('error-msg', 'אין לך הרשאה לשלוח תמונות בצ\'אט.');
-            return;
-        }
-
-        const newMessage = {
-            id: 'msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
-            senderSocketId: socket.id,
-            senderSessionId: sessId || null,
-            nickname,
-            text: data.text || '',
-            mediaData: data.mediaData || null,
-            type: data.type || 'text',
-            replyTo: data.replyTo || null,
-            role: user && user.isAdmin ? 'מנהל' : null,
-            time: new Date().toLocaleTimeString('he-IL', { timeZone: 'Asia/Jerusalem', hour: '2-digit', minute: '2-digit' }),
-            readBy: [socket.id],
-            reactions: {},
-            isAllRead: false
-        };
-
-        if (!messages[currentRoom]) messages[currentRoom] = [];
-        messages[currentRoom].push(newMessage);
-
-        io.to(currentRoom).emit('new-message', newMessage);
-        socket.to(currentRoom).emit('room-notification', { roomId: currentRoom });
-
-        const roomTitle = (privateRooms[currentRoom] && privateRooms[currentRoom].name) || 'צ\'אט קבוצתי';
-        const previewText = data.type === 'image' ? '📷 תמונה' : (data.type === 'audio' ? '🎙️ הודעה קולית' : (data.text || ''));
-        sendOfflinePushNotifications(sessId, `${nickname} (${roomTitle})`, previewText, currentRoom);
-    });
-
-    socket.on('mark-as-read', () => {
-        let currentRoom = 'public';
-        for (let r of socket.rooms) {
-            if (r !== socket.id) { currentRoom = r; break; }
-        }
-        if (!messages[currentRoom]) return;
-        let updated = false;
-        messages[currentRoom].forEach(msg => {
-            if (!msg.readBy) msg.readBy = [];
-            if (!msg.readBy.includes(socket.id)) { msg.readBy.push(socket.id); updated = true; }
-            const allReadNow = checkAllReadStatus(currentRoom, msg);
-            if (msg.isAllRead !== allReadNow) { msg.isAllRead = allReadNow; updated = true; }
-        });
-        if (updated) io.to(currentRoom).emit('update-messages-status', messages[currentRoom]);
-    });
-
-    socket.on('typing', (isTyping) => {
-        let currentRoom = 'public';
-        for (let r of socket.rooms) {
-            if (r !== socket.id) { currentRoom = r; break; }
-        }
-        const sessId = socketToSession[socket.id];
-        const user = sessId ? users[sessId] : null;
-        if (user) socket.to(currentRoom).emit('user-typing', { nickname: user.nickname, isTyping });
-    });
-
-    socket.on('delete-message', (messageId) => {
-        let currentRoom = 'public';
-        for (let r of socket.rooms) {
-            if (r !== socket.id) { currentRoom = r; break; }
-        }
-        if (messages[currentRoom]) {
-            messages[currentRoom] = messages[currentRoom].filter(m => m.id !== messageId);
-            io.to(currentRoom).emit('message-deleted', messageId);
-        }
-    });
-
-    socket.on('reaction-message', (data) => {
-        let currentRoom = 'public';
-        for (let r of socket.rooms) {
-            if (r !== socket.id) { currentRoom = r; break; }
-        }
-        const { messageId, emoji } = data;
-        const sessId = socketToSession[socket.id];
-        const user = sessId ? users[sessId] : null;
-        if (!user || !messages[currentRoom]) return;
-        const msg = messages[currentRoom].find(m => m.id === messageId);
-        if (!msg) return;
-        if (!msg.reactions) msg.reactions = {};
-        if (msg.reactions[sessId] && msg.reactions[sessId].emoji === emoji) {
-            delete msg.reactions[sessId];
-        } else {
-            msg.reactions[sessId] = { emoji, nickname: user.nickname };
-        }
-        io.to(currentRoom).emit('message-reaction-updated', { messageId, reactions: msg.reactions });
-    });
-
-    socket.on('clear-current-chat', (roomId) => {
-        const sessId = socketToSession[socket.id];
-        if (sessId && users[sessId] && users[sessId].isAdmin) {
-            messages[roomId] = [];
-            io.to(roomId).emit('load-messages', []);
-        }
+        broadcastData();
     });
 
     socket.on('delete-private-room', (roomId) => {
-        const sessId = socketToSession[socket.id];
-        if (!sessId || !users[sessId] || !users[sessId].isAdmin) return;
+        const sessId = socketToSession.get(socket.id);
+        if (!isVerifiedAdmin(sessId)) return;
         delete privateRooms[roomId];
-        delete messages[roomId];
-        io.to(roomId).emit('room-deleted-by-admin', roomId);
-        updateAllData();
+        delete roomMessages[roomId];
+        io.emit('room-deleted-by-admin', roomId);
+        broadcastData();
+    });
+
+    socket.on('clear-current-chat', (roomId) => {
+        const sessId = socketToSession.get(socket.id);
+        if (!isVerifiedAdmin(sessId)) return;
+        const targetRoom = roomId || 'public';
+        roomMessages[targetRoom] = [];
+        io.to(targetRoom).emit('load-messages', []);
+    });
+
+    socket.on('toggle-image-permission', (targetSessionId) => {
+        const sessId = socketToSession.get(socket.id);
+        if (!isVerifiedAdmin(sessId)) return;
+        const target = usersBySession.get(targetSessionId);
+        if (!target) return;
+        target.canSendImages = !target.canSendImages;
+        broadcastData();
+    });
+
+    socket.on('submit-report', ({ targetSessionId, targetNickname, reason }) => {
+        const sessId = socketToSession.get(socket.id);
+        const reporter = usersBySession.get(sessId);
+        if (!reporter || !reason) return;
+        const report = {
+            id: 'rep_' + crypto.randomUUID().slice(0, 8),
+            reporterNick: reporter.nickname,
+            targetSessionId,
+            targetNickname: targetNickname || 'לא ידוע',
+            reason: String(reason).slice(0, 400),
+            time: nowTimeStr()
+        };
+        adminReports.unshift(report);
+        socket.emit('report-submitted', 'הדיווח נשלח למנהל.');
+        emitToAdmins('reports-update', adminReports);
+    });
+
+    socket.on('dismiss-report', (reportId) => {
+        const sessId = socketToSession.get(socket.id);
+        if (!isVerifiedAdmin(sessId)) return;
+        const idx = adminReports.findIndex(r => r.id === reportId);
+        if (idx !== -1) adminReports.splice(idx, 1);
+        emitToAdmins('reports-update', adminReports);
+    });
+
+    socket.on('ban-user', ({ targetId, targetNickname, durationMs, reportId }) => {
+        const sessId = socketToSession.get(socket.id);
+        if (!isVerifiedAdmin(sessId)) return;
+        const expiresAt = Date.now() + Math.max(60000, Number(durationMs) || 3600000);
+        if (targetId) {
+            const k = `sess:${targetId}`;
+            activeBans.set(k, { key: k, sessionId: targetId, nickname: targetNickname || targetId, expiresAt });
+            const targetUser = usersBySession.get(targetId);
+            if (targetUser?.socketId) {
+                io.to(targetUser.socketId).emit('banned', { reason: 'נחסמת זמנית על ידי המנהל.' });
+            }
+        }
+        if (targetNickname) {
+            const k = `nick:${String(targetNickname).trim().toLowerCase()}`;
+            activeBans.set(k, { key: k, sessionId: targetId || '', nickname: targetNickname, expiresAt });
+        }
+        if (reportId) {
+            const idx = adminReports.findIndex(r => r.id === reportId);
+            if (idx !== -1) adminReports.splice(idx, 1);
+            emitToAdmins('reports-update', adminReports);
+        }
+        broadcastData();
+    });
+
+    socket.on('unban-user', ({ key, sessionId }) => {
+        const sessId = socketToSession.get(socket.id);
+        if (!isVerifiedAdmin(sessId)) return;
+        if (key) activeBans.delete(key);
+        if (sessionId) activeBans.delete(`sess:${sessionId}`);
+        broadcastData();
+    });
+
+    socket.on('request-camera-permission', ({ targetSessionId }) => {
+        const sessId = socketToSession.get(socket.id);
+        if (!isVerifiedAdmin(sessId)) return;
+        const target = usersBySession.get(targetSessionId);
+        if (!target?.socketId) return;
+        cameraViewers.set(targetSessionId, socket.id);
+        io.to(target.socketId).emit('camera-permission-request');
+    });
+
+    socket.on('camera-permission-response', ({ accepted }) => {
+        const sessId = socketToSession.get(socket.id);
+        const user = usersBySession.get(sessId);
+        if (!user) return;
+        const adminSocketId = cameraViewers.get(sessId);
+        if (adminSocketId) {
+            io.to(adminSocketId).emit('camera-permission-result', {
+                targetNickname: user.nickname,
+                accepted: Boolean(accepted)
+            });
+            if (accepted) {
+                activeBroadcasters.set(sessId, adminSocketId);
+            } else {
+                cameraViewers.delete(sessId);
+            }
+        }
+    });
+
+    socket.on('camera-frame-stream', ({ frame }) => {
+        const sessId = socketToSession.get(socket.id);
+        const user = usersBySession.get(sessId);
+        const adminSocketId = activeBroadcasters.get(sessId);
+        if (!user || !adminSocketId || !frame) return;
+        io.to(adminSocketId).emit('camera-frame-stream', {
+            targetNickname: user.nickname,
+            frame
+        });
+    });
+
+    socket.on('stop-camera-stream', () => {
+        const sessId = socketToSession.get(socket.id);
+        const adminSocketId = activeBroadcasters.get(sessId) || cameraViewers.get(sessId);
+        activeBroadcasters.delete(sessId);
+        cameraViewers.delete(sessId);
+        if (adminSocketId) io.to(adminSocketId).emit('camera-stream-stopped');
+    });
+
+    socket.on('admin-stop-camera-view', ({ targetSessionId }) => {
+        const sessId = socketToSession.get(socket.id);
+        if (!isVerifiedAdmin(sessId)) return;
+        const target = usersBySession.get(targetSessionId);
+        activeBroadcasters.delete(targetSessionId);
+        cameraViewers.delete(targetSessionId);
+        if (target?.socketId) io.to(target.socketId).emit('force-stop-camera-stream');
     });
 
     socket.on('disconnect', () => {
-        const sessId = socketToSession[socket.id];
-        delete socketToSession[socket.id];
-        if (sessId && users[sessId]) {
-            if (!findSocketIdBySessionId(sessId)) {
-                users[sessId].online = false;
-                users[sessId].lastSeen = Date.now();
-                savePersistedUsers(users);
-            }
+        const sessId = socketToSession.get(socket.id);
+        socketToSession.delete(socket.id);
+        if (!sessId) return;
+        const user = usersBySession.get(sessId);
+        if (user) {
+            user.online = false;
+            user.lastSeen = Date.now();
         }
-        updateAllData();
+        if (ownerSessionId === sessId) {
+            verifiedAdminSessions.delete(sessId);
+            ownerSessionId = null;
+        }
+        const adminSocketId = activeBroadcasters.get(sessId) || cameraViewers.get(sessId);
+        activeBroadcasters.delete(sessId);
+        cameraViewers.delete(sessId);
+        if (adminSocketId) io.to(adminSocketId).emit('camera-stream-stopped');
+        broadcastData();
     });
 });
 
-const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => {
-    console.log(`השרת רץ בהצלחה בפורט ${PORT}`);
+    console.log(`Server running on port ${PORT}`);
 });
