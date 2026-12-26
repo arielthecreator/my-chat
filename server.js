@@ -78,7 +78,22 @@ function getActiveBanFor(sessionId, nickname) {
 }
 
 function getAllUsersList() {
-    return Array.from(usersBySession.values()).map(u => ({
+    const byNick = new Map();
+    for (const u of usersBySession.values()) {
+        const key = String(u.nickname || '').trim().toLowerCase();
+        const prev = byNick.get(key);
+        if (!prev) {
+            byNick.set(key, u);
+            continue;
+        }
+        if (u.online && !prev.online) {
+            byNick.set(key, u);
+        } else if (u.online === prev.online && (u.lastSeen || 0) >= (prev.lastSeen || 0)) {
+            byNick.set(key, u);
+        }
+    }
+
+    return Array.from(byNick.values()).map(u => ({
         id: u.socketId || u.sessionId,
         sessionId: u.sessionId,
         nickname: u.nickname,
@@ -123,10 +138,14 @@ io.on('connection', (socket) => {
         let sessId = String(sessionId || '').trim();
         if (!sessId) sessId = 'dev_' + crypto.randomUUID();
 
-        const existing = usersBySession.get(sessId);
-        // אם אותו sessionId מחובר כרגע בסוקט אחר פעיל, תן לחיבור החדש מזהה נפרד כדי שלא יערבב זהויות
-        if (existing && existing.online && existing.socketId && existing.socketId !== socket.id && io.sockets.sockets.get(existing.socketId)) {
-            sessId = 'dev_' + crypto.randomUUID();
+        // איחוד לרשומה קיימת של אותו כינוי אם היא לא מחוברת כרגע
+        if (!usersBySession.has(sessId)) {
+            for (const [oldSessId, oldUser] of usersBySession.entries()) {
+                if (!oldUser.online && String(oldUser.nickname || '').trim().toLowerCase() === cleanNick.toLowerCase()) {
+                    sessId = oldSessId;
+                    break;
+                }
+            }
         }
 
         const ban = getActiveBanFor(sessId, cleanNick);
@@ -136,6 +155,12 @@ io.on('connection', (socket) => {
         }
 
         const prevUser = usersBySession.get(sessId);
+        if (prevUser?.socketId && prevUser.socketId !== socket.id) {
+            socketToSession.delete(prevUser.socketId);
+            const oldSock = io.sockets.sockets.get(prevUser.socketId);
+            if (oldSock) oldSock.disconnect(true);
+        }
+
         const isAdmin = isVerifiedAdmin(sessId);
         const userRecord = {
             sessionId: sessId,
