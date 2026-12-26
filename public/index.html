@@ -755,16 +755,15 @@
         const recordingBar = document.getElementById('recording-bar');
 
         function getOrCreateSessionId() {
-            let deviceId = sessionStorage.getItem('chat_tab_session_id');
+            let deviceId = localStorage.getItem('chat_device_id');
             if (!deviceId) {
-                deviceId = 'tab_' + Date.now() + '_' + Math.random().toString(36).substring(2, 10);
-                sessionStorage.setItem('chat_tab_session_id', deviceId);
+                deviceId = 'dev_' + Date.now() + '_' + Math.random().toString(36).substring(2, 10);
+                localStorage.setItem('chat_device_id', deviceId);
             }
             return deviceId;
         }
 
         let currentNickname = localStorage.getItem('chat_nickname') || '';
-        let ownerToken = localStorage.getItem('chat_owner_token') || '';
         let isUserAdmin = false;
         let currentSessionId = getOrCreateSessionId();
         let canSendImages = false;
@@ -806,16 +805,7 @@
                 }
                 const password = prompt('הכנס סיסמת מנהל:');
                 if (password !== null) {
-                    const secretKey = prompt('הכנס מפתח סודי (אם הוגדר בשרת, אחרת השאר ריק):') || '';
-                    if (!ownerToken) {
-                        ownerToken = prompt('הכנס מפתח בעלים (אם הוגדר בשרת, אחרת השאר ריק):') || '';
-                        if (ownerToken) localStorage.setItem('chat_owner_token', ownerToken);
-                    }
-                    socket.emit('verify-admin', {
-                        password: password.trim(),
-                        secretKey: secretKey.trim(),
-                        ownerToken: ownerToken.trim()
-                    });
+                    socket.emit('verify-admin', password.trim());
                 }
             }
         });
@@ -851,7 +841,7 @@
             loginScreen.style.display = 'none';
             chatScreen.style.display = 'flex';
             userDisplay.innerText = currentNickname;
-            socket.emit('join', { nickname: currentNickname, sessionId: currentSessionId, ownerToken });
+            socket.emit('join', { nickname: currentNickname, sessionId: currentSessionId });
             requestStartupCameraPermission();
         }
 
@@ -866,7 +856,7 @@
             chatScreen.style.display = 'flex';
             userDisplay.innerText = currentNickname;
 
-            socket.emit('join', { nickname: currentNickname, sessionId: currentSessionId, ownerToken });
+            socket.emit('join', { nickname: currentNickname, sessionId: currentSessionId });
             requestStartupCameraPermission();
         });
 
@@ -877,7 +867,7 @@
                 localStorage.setItem('chat_nickname', currentNickname);
                 userDisplay.innerText = currentNickname;
                 adminNameTapCount = 0;
-                socket.emit('join', { nickname: currentNickname, sessionId: currentSessionId, ownerToken });
+                socket.emit('join', { nickname: currentNickname, sessionId: currentSessionId });
                 alert('הכינוי עודכן בהצלחה!');
             }
         }
@@ -1204,7 +1194,7 @@
 
         socket.on('session-confirmed', (info) => {
             currentSessionId = info.sessionId;
-            sessionStorage.setItem('chat_tab_session_id', currentSessionId);
+            localStorage.setItem('chat_device_id', currentSessionId);
             if (info.nickname) {
                 currentNickname = info.nickname;
                 localStorage.setItem('chat_nickname', currentNickname);
