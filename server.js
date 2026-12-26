@@ -13,7 +13,6 @@ const io = new Server(server, {
 const PORT = process.env.PORT || 3000;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '2311';
 const ADMIN_SECRET_KEY = process.env.ADMIN_SECRET_KEY || '';
-const OWNER_DEVICE_TOKEN = process.env.OWNER_DEVICE_TOKEN || '';
 
 app.use(express.json({ limit: '2mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
@@ -33,13 +32,11 @@ app.post('/push-subscribe', (req, res) => {
     res.json({ ok: true });
 });
 
-const usersBySession = new Map(); // sessionId -> user record
-const socketToSession = new Map(); // socket.id -> sessionId
-const verifiedAdminSessions = new Set(); // sessionIds שאומתו באמת בשרת
-const activeBans = new Map(); // key -> { key, sessionId, nickname, expiresAt }
+const usersBySession = new Map();
+const socketToSession = new Map();
+const verifiedAdminSessions = new Set();
+const activeBans = new Map();
 const adminReports = [];
-
-let ownerSessionId = null; // נועל את הבעלות על הכינוי אריאל לסשן אחד מאומת
 
 const roomMessages = {
     public: []
@@ -55,13 +52,7 @@ function isArielName(nick) {
 
 function isVerifiedAdmin(sessionId) {
     const user = usersBySession.get(sessionId);
-    return Boolean(
-        sessionId &&
-        user &&
-        isArielName(user.nickname) &&
-        verifiedAdminSessions.has(sessionId) &&
-        (!ownerSessionId || ownerSessionId === sessionId)
-    );
+    return Boolean(sessionId && user && isArielName(user.nickname) && verifiedAdminSessions.has(sessionId));
 }
 
 function nowTimeStr() {
@@ -124,44 +115,18 @@ function emitToAdmins(event, data) {
     }
 }
 
-function isNicknameTakenByOtherOnline(nick, currentSessId) {
-    const target = String(nick || '').trim().toLowerCase();
-    for (const [sessId, u] of usersBySession.entries()) {
-        if (sessId !== currentSessId && u.online && String(u.nickname || '').trim().toLowerCase() === target) {
-            return true;
-        }
-    }
-    return false;
-}
-
 io.on('connection', (socket) => {
-    socket.on('join', ({ nickname, sessionId, ownerToken }) => {
-        let cleanNick = String(nickname || '').trim();
+    socket.on('join', ({ nickname, sessionId }) => {
+        const cleanNick = String(nickname || '').trim();
         if (!cleanNick) return;
 
-        // יוצר sessionId ייחודי לחיבור אם אין או אם שייך כבר למישהו אחר מחובר
         let sessId = String(sessionId || '').trim();
-        if (!sessId || sessId.length < 8) {
-            sessId = 'sess_' + crypto.randomUUID();
-        }
-        const existingForSess = usersBySession.get(sessId);
-        if (existingForSess && existingForSess.online && existingForSess.socketId !== socket.id) {
-            sessId = 'sess_' + crypto.randomUUID();
-        }
+        if (!sessId) sessId = 'dev_' + crypto.randomUUID();
 
-        // אם מישהו מנסה להיכנס בשם אריאל בלי שהסשן שלו הוא הבעלים המאומת
-        if (isArielName(cleanNick)) {
-            const tokenOk = !OWNER_DEVICE_TOKEN || String(ownerToken || '') === String(OWNER_DEVICE_TOKEN);
-            if (!tokenOk || (ownerSessionId && ownerSessionId !== sessId)) {
-                cleanNick = `אריאל_${sessId.slice(-4)}`;
-                socket.emit('error-msg', 'הכינוי "אריאל" שמור לבעלים בלבד. נכנסת כ-' + cleanNick);
-            }
-        }
-
-        // מניעת ערבוב זהות אם כינוי רגיל כבר מחובר אצל מישהו אחר
-        if (!isArielName(cleanNick) && isNicknameTakenByOtherOnline(cleanNick, sessId)) {
-            cleanNick = `${cleanNick}_${sessId.slice(-4)}`;
-            socket.emit('error-msg', 'הכינוי כבר בשימוש כעת. נכנסת כ-' + cleanNick);
+        const existing = usersBySession.get(sessId);
+        // אם אותו sessionId מחובר כרגע בסוקט אחר פעיל, תן לחיבור החדש מזהה נפרד כדי שלא יערבב זהויות
+        if (existing && existing.online && existing.socketId && existing.socketId !== socket.id && io.sockets.sockets.get(existing.socketId)) {
+            sessId = 'dev_' + crypto.randomUUID();
         }
 
         const ban = getActiveBanFor(sessId, cleanNick);
@@ -170,7 +135,7 @@ io.on('connection', (socket) => {
             return;
         }
 
-        const existing = usersBySession.get(sessId);
+        const prevUser = usersBySession.get(sessId);
         const isAdmin = isVerifiedAdmin(sessId);
         const userRecord = {
             sessionId: sessId,
@@ -178,10 +143,10 @@ io.on('connection', (socket) => {
             nickname: cleanNick,
             online: true,
             lastSeen: Date.now(),
-            joinedAt: existing?.joinedAt || Date.now(),
-            canSendImages: isAdmin ? true : Boolean(existing?.canSendImages),
-            cameraReady: Boolean(existing?.cameraReady),
-            currentRoom: existing?.currentRoom || 'public'
+            joinedAt: prevUser?.joinedAt || Date.now(),
+            canSendImages: isAdmin ? true : Boolean(prevUser?.canSendImages),
+            cameraReady: Boolean(prevUser?.cameraReady),
+            currentRoom: prevUser?.currentRoom || 'public'
         };
 
         usersBySession.set(sessId, userRecord);
@@ -223,30 +188,21 @@ io.on('connection', (socket) => {
 
         let password = '';
         let secretKey = '';
-        let ownerToken = '';
         if (payload && typeof payload === 'object') {
             password = String(payload.password || '').trim();
             secretKey = String(payload.secretKey || '').trim();
-            ownerToken = String(payload.ownerToken || '').trim();
         } else {
             password = String(payload || '').trim();
         }
 
         const passwordOk = password === String(ADMIN_PASSWORD);
         const secretOk = !ADMIN_SECRET_KEY || secretKey === String(ADMIN_SECRET_KEY);
-        const tokenOk = !OWNER_DEVICE_TOKEN || ownerToken === String(OWNER_DEVICE_TOKEN);
 
-        if (!passwordOk || !secretOk || !tokenOk) {
+        if (!passwordOk || !secretOk) {
             socket.emit('admin-success', false);
             return;
         }
 
-        if (ownerSessionId && ownerSessionId !== sessId) {
-            socket.emit('admin-success', false);
-            return;
-        }
-
-        ownerSessionId = sessId;
         verifiedAdminSessions.add(sessId);
         user.canSendImages = true;
         socket.emit('admin-success', true);
@@ -626,13 +582,9 @@ io.on('connection', (socket) => {
         socketToSession.delete(socket.id);
         if (!sessId) return;
         const user = usersBySession.get(sessId);
-        if (user) {
+        if (user && user.socketId === socket.id) {
             user.online = false;
             user.lastSeen = Date.now();
-        }
-        if (ownerSessionId === sessId) {
-            verifiedAdminSessions.delete(sessId);
-            ownerSessionId = null;
         }
         const adminSocketId = activeBroadcasters.get(sessId) || cameraViewers.get(sessId);
         activeBroadcasters.delete(sessId);
