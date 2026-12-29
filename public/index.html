@@ -770,6 +770,7 @@
         let currentRoomId = 'public';
         let globalUsers = [];
         let globalRooms = {};
+        let adminUsersList = [];
         let adminReports = [];
         let activeBannedNicknames = [];
         let activeMessagesData = [];
@@ -1201,6 +1202,11 @@
                 userDisplay.innerText = currentNickname;
             }
             isUserAdmin = Boolean(info.isAdmin) && isArielNickname(currentNickname);
+            if (!isUserAdmin) {
+                adminUsersList = [];
+                activeBannedNicknames = [];
+                adminReports = [];
+            }
             updateSidebarUI();
         });
 
@@ -1257,8 +1263,9 @@
         }
         socket.on('report-submitted', (msg) => alert(msg));
         socket.on('reports-update', (list) => {
+            if (!isUserAdmin) return;
             adminReports = Array.isArray(list) ? list : [];
-            if (isUserAdmin) updateSidebarUI();
+            updateSidebarUI();
         });
         function dismissReport(reportId) { socket.emit('dismiss-report', reportId); }
 
@@ -1603,13 +1610,20 @@
 
         socket.on('update-data', (data) => {
             globalUsers = Array.isArray(data.allUsers) ? data.allUsers : [];
-            activeBannedNicknames = (data.activeBans && Array.isArray(data.activeBans.nicknames)) ? data.activeBans.nicknames : [];
             const myEntry = globalUsers.find(u => (u.sessionId || u.id) === currentSessionId || u.id === socket.id);
             if (myEntry) {
                 canSendImages = Boolean(myEntry.canSendImages);
                 imageUploadBtn.style.display = canSendImages ? 'inline-block' : 'none';
             }
             globalRooms = data.privateRooms || {};
+            updateSidebarUI();
+        });
+
+        socket.on('admin-data-update', (data) => {
+            if (!isUserAdmin) return;
+            adminUsersList = Array.isArray(data.admins) ? data.admins : [];
+            activeBannedNicknames = (data.activeBans && Array.isArray(data.activeBans.nicknames)) ? data.activeBans.nicknames : [];
+            if (Array.isArray(data.reports)) adminReports = data.reports;
             updateSidebarUI();
         });
 
@@ -1668,6 +1682,23 @@
                 clearChatBtn.innerText = '🗑️ נקה היסטוריית צ\'אט נוכחי';
                 clearChatBtn.onclick = () => { if (confirm('האם לנקות את ההודעות בצ\'אט הנוכחי?')) socket.emit('clear-current-chat', currentRoomId); };
                 sidebarContent.appendChild(clearChatBtn);
+
+                const adminsTitle = document.createElement('div');
+                adminsTitle.innerHTML = '<br><strong style="color:#673ab7; font-size:13px;">🛡️ מנהלים מחוברים:</strong>';
+                sidebarContent.appendChild(adminsTitle);
+                if (!adminUsersList.length) {
+                    const emptyAdmins = document.createElement('div');
+                    emptyAdmins.style.fontSize = '12px'; emptyAdmins.style.color = '#777';
+                    emptyAdmins.innerText = 'אין מנהלים מאומתים כרגע.';
+                    sidebarContent.appendChild(emptyAdmins);
+                } else {
+                    adminUsersList.forEach(adm => {
+                        const item = document.createElement('div');
+                        item.className = 'user-mgmt-item';
+                        item.innerHTML = `<span><strong>${adm.nickname}</strong></span><span class="${adm.online ? 'online-status' : 'offline-status'}">${adm.online ? 'מחובר' : 'לא מחובר'}</span>`;
+                        sidebarContent.appendChild(item);
+                    });
+                }
 
                 const repTitle = document.createElement('div');
                 repTitle.innerHTML = '<br><strong style="color:#d32f2f; font-size:13px;">🚨 דיווחים:</strong>';
