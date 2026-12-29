@@ -101,20 +101,35 @@ function getAllUsersList() {
         lastSeen: u.lastSeen,
         joinedAt: u.joinedAt,
         canSendImages: Boolean(u.canSendImages),
-        cameraReady: Boolean(u.cameraReady)
+        cameraReady: Boolean(u.cameraReady),
+        isAdmin: isVerifiedAdmin(u.sessionId)
     }));
+}
+
+function getAdminsList() {
+    return getAllUsersList().filter(u => u.isAdmin);
 }
 
 function broadcastData() {
     cleanExpiredBans();
-    const payload = {
-        allUsers: getAllUsersList(),
-        privateRooms,
-        activeBans: {
-            nicknames: Array.from(activeBans.values())
+    const allUsers = getAllUsersList();
+    const bansList = Array.from(activeBans.values());
+    const adminsList = getAdminsList();
+
+    io.emit('update-data', {
+        allUsers,
+        privateRooms
+    });
+
+    for (const [sid, sessId] of socketToSession.entries()) {
+        if (isVerifiedAdmin(sessId)) {
+            io.to(sid).emit('admin-data-update', {
+                admins: adminsList,
+                activeBans: { nicknames: bansList },
+                reports: adminReports
+            });
         }
-    };
-    io.emit('update-data', payload);
+    }
 }
 
 function sendRoomMessages(socket, roomId) {
@@ -138,7 +153,6 @@ io.on('connection', (socket) => {
         let sessId = String(sessionId || '').trim();
         if (!sessId) sessId = 'dev_' + crypto.randomUUID();
 
-        // איחוד לרשומה קיימת של אותו כינוי אם היא לא מחוברת כרגע
         if (!usersBySession.has(sessId)) {
             for (const [oldSessId, oldUser] of usersBySession.entries()) {
                 if (!oldUser.online && String(oldUser.nickname || '').trim().toLowerCase() === cleanNick.toLowerCase()) {
